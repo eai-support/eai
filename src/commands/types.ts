@@ -1193,12 +1193,14 @@ async function readPublicationCatalog(
       if (candidate.requiresGrant && !verified.has(slug)) throw new PublishedBindingReviewError([slug]);
     }
   }
-  const ordinaryTypes = types.filter(type => !verified.has(type.slug ?? deriveObjectTypeSlugV1(type.name)));
-  if (ordinaryTypes.some(hasLegacyRelationship)) {
+  const ordinaryPublishedTypes = types.filter(type =>
+    (type.status ?? 'published') === 'published' && !verified.has(type.slug ?? deriveObjectTypeSlugV1(type.name)),
+  );
+  if (ordinaryPublishedTypes.some(hasLegacyRelationship)) {
     const { ownerTenantId, runtimeTenantId, appKey } = binding;
     const response = await appClient.getAppDeletionPlan(ownerTenantId, appKey, runtimeTenantId);
     const plan: unknown = response.ok ? await response.json() : null;
-    const claimedRows = rows.filter(row => ordinaryTypes.some(type => type.name === row.name || type.slug === row.slug));
+    const claimedRows = rows.filter(row => ordinaryPublishedTypes.some(type => type.name === row.name || type.slug === row.slug));
     const conflict = new PublishedBindingReviewError(claimedRows.map(row => String(row.slug)));
     if (!isRecord(plan) || plan.tenantId !== ownerTenantId || plan.targetTenantId !== runtimeTenantId || plan.appKey !== appKey
       || plan.status !== 'planned' || plan.deletionComplete !== false || !isRecord(plan.enrollmentOwner)

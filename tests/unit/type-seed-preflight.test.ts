@@ -53,20 +53,30 @@ describe('Object Type publication prerequisites', () => {
     expect(diffObjectTypesForTenant('my-app', runtime, 'option', [{ ...template, properties: [field] }], [published]).changed).toEqual([]);
   });
 
-  test.each(['unchanged', 'unclaimed', 'diff', 'changed required', 'new type', 'changed description', 'new property', 'different target', 'ambiguous', 'duplicate request', 'missing scope'])('checks a legacy relationship against the published runtime: %s', async scenario => {
+  test.each(['unchanged', 'alongside stored draft', 'alongside draft with published row', 'unclaimed', 'diff', 'changed required', 'new type', 'changed description', 'new property', 'different target', 'ambiguous', 'duplicate request', 'missing scope'])('checks a legacy relationship against the published runtime: %s', async scenario => {
     const root = await fixture();
     const field = { name: 'clientId', type: 'relationship', description: 'Parent client', required: true, indexed: true };
     const [definition] = (await loadObjectTypes(root))['my-app'];
     const desiredField = ['diff', 'changed required'].includes(scenario) ? { ...field, required: false } : field;
     const desired = { ...definition, properties: [desiredField, { name: 'notes', type: 'text' }] };
-    const requested = scenario === 'duplicate request' ? [desired, desired] : [desired];
+    const withDraft = scenario === 'alongside stored draft' || scenario === 'alongside draft with published row';
+    const draft = {
+      ...definition, name: 'DraftNote', slug: 'draft-note', displayName: 'Draft note', status: 'draft', properties: [],
+      storageBinding: { sql: { ...definition.storageBinding?.sql, tableName: 't111111111111_my_app_draft_notes' } },
+    };
+    const requested: Record<string, unknown>[] = scenario === 'duplicate request' ? [desired, desired] : [desired];
+    if (withDraft) requested.push(draft);
     await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ 'my-app': requested }) + ';');
     const stored = { id: 'published-child', tenant: runtime, scope: scenario === 'missing scope' ? undefined : 'tenant',
       ...definition, properties: [{ ...field, id: 'catalog-field-id', options: [],
         ...(scenario === 'changed description' ? { description: 'Another client' } : {}),
         ...(scenario === 'new property' ? { name: 'previousId' } : {}),
         ...(scenario === 'different target' ? { targetObjectType: 'client' } : {}) }] };
-    const docs = scenario === 'new type' ? [] : scenario === 'ambiguous' ? [stored, { ...stored, id: 'other-copy' }] : [stored];
+    const docs: Record<string, unknown>[] = scenario === 'new type' ? [] : scenario === 'ambiguous' ? [stored, { ...stored, id: 'other-copy' }] : [stored];
+    if (withDraft) {
+      docs.push({ ...draft, id: 'draft-row', tenant: runtime, scope: 'tenant',
+        status: scenario === 'alongside stored draft' ? 'draft' : 'published' });
+    }
     vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockResolvedValue(Response.json(enrollment()));
     vi.mocked(PlatformAPIClient.prototype.getPublishedObjectTypes).mockImplementation(async () => catalogPage(docs));
     const ownership = vi.spyOn(PlatformAPIClient.prototype, 'getAppDeletionPlan').mockResolvedValue(Response.json({
@@ -89,7 +99,7 @@ describe('Object Type publication prerequisites', () => {
     } else {
       await typesCommand.parseAsync(['seed', '--dry-run', '--format', 'json'], { from: 'user' });
       const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
-      if (scenario === 'unchanged') {
+      if (scenario === 'unchanged' || withDraft) {
         expect(result.preflight?.ready).toBe(true);
         expect(ownership).toHaveBeenCalledExactlyOnceWith(owner, 'my-app', runtime);
       } else if (scenario === 'unclaimed') expect(result.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
