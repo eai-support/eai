@@ -130,7 +130,40 @@ async function project(): Promise<string> {
   return root;
 }
 
+async function addRuntimeSubmodule(root: string, path: string): Promise<string> {
+  const source = await mkdtemp(join(tmpdir(), 'cli-managed-submodule-'));
+  cleanup.push(source);
+  await put(source, 'asset.txt', 'tracked runtime asset');
+  await put(source, '.gitignore', 'local-draft.txt\n');
+  await exec('git', ['init', '--quiet'], { cwd: source });
+  await exec('git', ['add', '--', 'asset.txt', '.gitignore'], { cwd: source });
+  await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Create runtime fixture'], { cwd: source });
+  await exec('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--', source, path], { cwd: root });
+  await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Track runtime submodule'], { cwd: root });
+  return join(root, path);
+}
+
 describe('managed local source snapshot', () => {
+  test('keeps tracked runtime inputs and blocks ignored files in nested submodules', async () => {
+    const root = await project();
+    const runtime = await addRuntimeSubmodule(root, 'vendor/runtime');
+    const dependency = await addRuntimeSubmodule(runtime, 'vendor/dependency');
+    await exec('git', ['add', '--', 'vendor/runtime'], { cwd: root });
+    await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Track nested runtime submodule'], { cwd: root });
+    expect((await exec('git', ['status', '--porcelain'], { cwd: root })).stdout).toBe('');
+
+    const { bundle } = await buildCliManagedSourceBundle(root);
+    const paths = bundle.files.map(file => file.path);
+    expect(paths).toEqual(expect.arrayContaining(['vendor/runtime/asset.txt', 'vendor/runtime/vendor/dependency/asset.txt']));
+    expect(paths.some(path => path.split('/').includes('.git'))).toBe(false);
+
+    await put(dependency, 'local-draft.txt', 'ignored fixture');
+    await expect(buildCliManagedSourceBundle(root)).rejects.toMatchObject({
+      code: 'SOURCE_IGNORED_FILES',
+      details: { paths: ['vendor/runtime/vendor/dependency/local-draft.txt'] },
+    });
+  });
+
   test('fresh customer publication automatically captures all authored deployable files', async () => {
     const root = await project();
     const authored = {
