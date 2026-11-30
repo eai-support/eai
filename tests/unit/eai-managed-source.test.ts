@@ -43,8 +43,35 @@ describe('read-only managed source validation command', () => {
     expect(process.exitCode ?? 0).toBe(0);
   });
 
-  test.each(['Dockerfile', 'src/auth.ts', '.github/workflows/eai-app.yml'])('reports protected deployment edit %s before publication', async path => {
+  test('reports ignored app paths in preflight without exposing their contents', async () => {
     const root = await project();
+    const paths = ['local/review-note.md', 'public/ignored.png'];
+    const fixtureContents = 'local review fixture';
+    await put(root, '.git/info/exclude', 'local/\ntest-results/\n');
+    for (const path of paths) await put(root, path, fixtureContents);
+    await put(root, 'test-results/report.txt', fixtureContents);
+    const log = vi.spyOn(output, 'json').mockImplementation(() => undefined);
+
+    await createManagedSourceValidateCommand().parseAsync(['--project-dir', root, '--format', 'json'], { from: 'user' });
+
+    const result = log.mock.calls[0][0];
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'SOURCE_IGNORED_FILES',
+        details: { paths },
+        message: expect.stringContaining(paths.join('", "')),
+        nextAction: expect.stringContaining('Track files needed to build or run the app'),
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(fixtureContents);
+    expect(process.exitCode).toBe(1);
+    await expect(readFile(join(root, '.eai/cli-managed-source-receipt.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test.each(['Dockerfile', 'src/auth.ts', '.github/workflows/eai-app.yml', '.github/workflows/new.yml'])('reports protected deployment edit %s before publication', async path => {
+    const root = await project();
+    await put(root, '.git/info/exclude', `${path}\n`);
     await put(root, path, 'unsupported platform runner edit');
     const log = vi.spyOn(output, 'json').mockImplementation(() => undefined);
     await createManagedSourceValidateCommand().parseAsync(['--project-dir', root, '--format', 'json'], { from: 'user' });
@@ -85,7 +112,7 @@ async function project(): Promise<string> {
   cleanup.push(root);
   for (const [path, content] of Object.entries({
     '.eai-manifest.json': JSON.stringify({ template: { repo: 'https://github.com/eai-support/eai-app-template.git', commit: templateCommit } }),
-    '.gitignore': 'node_modules/\n.env*\npublic/ignored.png\ncustom-ignored.ts\n',
+    '.gitignore': 'node_modules/\n.env*\npublic/ignored.png\n',
     'package.json': '{"name":"local-app","private":true}',
     'eai.config.ts': 'export default { appKey: "local-app" };',
     'eai.runtime.json': '{"schemaVersion":1}',
@@ -103,7 +130,40 @@ async function project(): Promise<string> {
   return root;
 }
 
+async function addRuntimeSubmodule(root: string, path: string): Promise<string> {
+  const source = await mkdtemp(join(tmpdir(), 'cli-managed-submodule-'));
+  cleanup.push(source);
+  await put(source, 'asset.txt', 'tracked runtime asset');
+  await put(source, '.gitignore', 'local-draft.txt\n');
+  await exec('git', ['init', '--quiet'], { cwd: source });
+  await exec('git', ['add', '--', 'asset.txt', '.gitignore'], { cwd: source });
+  await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Create runtime fixture'], { cwd: source });
+  await exec('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--', source, path], { cwd: root });
+  await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Track runtime submodule'], { cwd: root });
+  return join(root, path);
+}
+
 describe('managed local source snapshot', () => {
+  test('keeps tracked runtime inputs and blocks ignored files in nested submodules', async () => {
+    const root = await project();
+    const runtime = await addRuntimeSubmodule(root, 'vendor/runtime');
+    const dependency = await addRuntimeSubmodule(runtime, 'vendor/dependency');
+    await exec('git', ['add', '--', 'vendor/runtime'], { cwd: root });
+    await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Track nested runtime submodule'], { cwd: root });
+    expect((await exec('git', ['status', '--porcelain'], { cwd: root })).stdout).toBe('');
+
+    const { bundle } = await buildCliManagedSourceBundle(root);
+    const paths = bundle.files.map(file => file.path);
+    expect(paths).toEqual(expect.arrayContaining(['vendor/runtime/asset.txt', 'vendor/runtime/vendor/dependency/asset.txt']));
+    expect(paths.some(path => path.split('/').includes('.git'))).toBe(false);
+
+    await put(dependency, 'local-draft.txt', 'ignored fixture');
+    await expect(buildCliManagedSourceBundle(root)).rejects.toMatchObject({
+      code: 'SOURCE_IGNORED_FILES',
+      details: { paths: ['vendor/runtime/vendor/dependency/local-draft.txt'] },
+    });
+  });
+
   test('fresh customer publication automatically captures all authored deployable files', async () => {
     const root = await project();
     const authored = {
@@ -129,12 +189,13 @@ describe('managed local source snapshot', () => {
       bundle.files.map(file => [file.path, file.size, file.sha256, file.mode])]));
     expect(bundle.bundleSha256).not.toBe(oldDigest);
   });
-  test('packages current edited, untracked and ignored source bytes with deterministic metadata', async () => {
+  test('packages edited, untracked and explicitly tracked source bytes with deterministic metadata', async () => {
     const root = await project();
     await put(root, 'src/app/page.tsx', 'export default function Page() { return "local edit"; }');
     await put(root, 'src/types/order.ts', 'export type Order = { id: string };');
     const binary = Buffer.from([0, 255, 128, 7]);
     await put(root, 'public/ignored.png', binary);
+    await exec('git', ['add', '-f', '--', 'public/ignored.png'], { cwd: root });
     await put(root, '.env.local', 'SECRET=local-only');
     const first = await buildCliManagedSourceBundle(root);
     const second = await buildCliManagedSourceBundle(root);
@@ -235,7 +296,7 @@ describe('managed local source snapshot', () => {
       'scripts/build.sh': 'authored build command',
       'docs/api.md': 'authored API documentation',
       'README.md': 'authored project documentation',
-      'custom-ignored.ts': 'authored ignored business source',
+      'custom-authored.ts': 'authored business source',
       '.dockerignore': 'node_modules\n',
       '.husky/pre-commit': 'authored local check',
     };
