@@ -88,4 +88,4 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.20** (2026-11-23): Verify published relationships and storage before seeding Object Types..
+The current CLI release is **v3.20.21** (2026-11-30): Guide app authors to the approved browser CI hook (#3647).
