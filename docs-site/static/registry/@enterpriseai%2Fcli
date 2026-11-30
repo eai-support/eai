@@ -1,7 +1,7 @@
 {
   "name": "@enterpriseai/cli",
   "dist-tags": {
-    "latest": "3.20.19"
+    "latest": "3.20.20"
   },
   "versions": {
     "3.19.5": {
@@ -435,9 +435,33 @@
         "shasum": "d2a73b3f4c8a98857500492a4e94df2794d557f4",
         "integrity": "sha512-8l8mr3BArkNaEa9RLzlXZsrA3DdjLasIsPGHq4TAUd40I2v5OA34YedmUloxQfNB9pHthBwf8qhZCn1LXbaBag=="
       }
+    },
+    "3.20.20": {
+      "name": "@enterpriseai/cli",
+      "version": "3.20.20",
+      "description": "EnterpriseAI CLI for app setup, validation, deployment readiness, and platform operations",
+      "bin": {
+        "eai": "dist/index.js"
+      },
+      "engines": {
+        "node": ">=24.0.0"
+      },
+      "dependencies": {
+        "chalk": "5.6.2",
+        "commander": "15.0.0",
+        "dotenv": "17.4.2",
+        "inquirer": "14.0.2",
+        "ora": "9.4.0",
+        "typescript": "6.0.3"
+      },
+      "dist": {
+        "tarball": "https://eai-support.github.io/eai/registry/-/@enterpriseai/cli-3.20.20.tgz",
+        "shasum": "74f2ce1414478129aca9062c04398a68cae2f997",
+        "integrity": "sha512-2OLIz0yrTyf8wl78FSEcswPu9SJvkY2aV14hThEmjdbPbjzcrhcmURGMKz+5C5vI/pXOnpAu0E+imNuVNL/ZkA=="
+      }
     }
   },
-  "modified": "2026-11-26T03:02:58.116Z",
+  "modified": "2026-11-30T01:53:25.388Z",
   "time": {
     "3.19.5": "2026-10-13T03:33:26.251Z",
     "3.20.0": "2026-10-14T02:38:51.024Z",
@@ -457,6 +481,7 @@
     "3.20.17": "2026-11-17T23:59:57.254Z",
     "3.20.18": "2026-11-18T14:05:49.237Z",
     "3.20.19": "2026-11-26T03:02:58.116Z",
-    "modified": "2026-11-26T03:02:58.116Z"
+    "3.20.20": "2026-11-30T01:53:25.388Z",
+    "modified": "2026-11-30T01:53:25.388Z"
   }
 }
