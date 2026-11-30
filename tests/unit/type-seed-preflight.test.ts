@@ -211,6 +211,52 @@ describe('Object Type publication prerequisites', () => {
     },
   );
 
+  test.each([
+    { name: 'mixed grants in reverse order', inherited: true, legacy: false, pins: ['child', 'template'], ready: true },
+    { name: 'ungranted runtime table', inherited: true, legacy: false, pins: ['template'], ready: true },
+    { name: 'runtime grant with a published legacy relationship', inherited: false, legacy: true, pins: ['child'], ready: true },
+    { name: 'ungranted runtime legacy relationship needs exclusive ownership', inherited: false, legacy: true, pins: [], ready: false },
+    { name: 'runtime table with no grants', inherited: false, legacy: false, pins: [], ready: true },
+    { name: 'missing inherited grant', inherited: true, legacy: false, pins: ['child'], ready: false },
+    { name: 'stale runtime grant', inherited: true, legacy: false, pins: ['template', 'stale'], ready: false },
+    { name: 'duplicate runtime grant', inherited: true, legacy: false, pins: ['template', 'child', 'child'], ready: false },
+    { name: 'grant outside the manifest', inherited: false, legacy: false, pins: ['extra'], ready: false },
+  ] as const)('matches regional grants to the catalog: $name', async ({ inherited, legacy, pins, ready }) => {
+    const root = await fixture('template_my_app_records', 'per-tenant-database');
+    const [template] = (await loadObjectTypes(root))['my-app'];
+    const child = { ...template, name: 'ChildRecord', slug: 'child-record',
+      properties: legacy ? [{ name: 'parentId', type: 'relationship' }] : [],
+      storageBinding: { sql: { ...template.storageBinding?.sql, tableName: 't111111111111_my_app_child_records' } } };
+    const types = inherited ? [template, child] : [child];
+    await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ 'my-app': types }) + ';');
+    const docs = types.map(type => ({ ...type, id: type.slug + '-id', updatedAt: type.slug + '-rev', scope: 'tenant', tenant: runtime }));
+    vi.mocked(PlatformAPIClient.prototype.getPublishedObjectTypes).mockImplementation(async () => catalogPage(docs));
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockImplementation(async () =>
+      Response.json({ ...enrollment(), enrollmentId: 'install' }));
+    const childPin = { id: 'child-record-id', slug: 'child-record', version: 'child-record-rev', grantId: 'grant-child', changed: false };
+    const receipts = {
+      child: childPin,
+      template: { id: 'record-id', slug: 'record', version: 'record-rev', grantId: 'grant-template', changed: true },
+      stale: { ...childPin, version: 'old-rev' },
+      extra: { ...childPin, id: 'extra-id', slug: 'extra', version: 'extra-rev' },
+    };
+    const preview = vi.spyOn(PlatformAPIClient.prototype, 'previewAppObjectTypeManifest').mockImplementation(async () =>
+      Response.json({ mode: 'preview', tenantId: owner, targetTenantId: runtime, appKey: 'my-app',
+        enrollmentId: 'install', objectTypes: pins.map(pin => receipts[pin]) }));
+    const ownership = vi.spyOn(PlatformAPIClient.prototype, 'getAppDeletionPlan').mockResolvedValue(new Response(null, { status: 409 }));
+    const save = vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest');
+    const publish = vi.spyOn(PlatformAPIClient.prototype, 'publishAppObjectTypes');
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await typesCommand.parseAsync(['seed', '--dry-run', '--format', 'json'], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(preview).toHaveBeenCalledExactlyOnceWith('my-app', types.map(type => expect.objectContaining({ slug: type.slug })), runtime);
+    if (ready) expect(result.preflight?.ready, result.error).toBe(true);
+    else expect(result.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
+    expect(ownership).toHaveBeenCalledTimes(legacy && pins.length === 0 ? 1 : 0);
+    expect(save).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   test('a bound app refuses direct fallback after a manifest route failure', async () => {
     await fixture();
     vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockImplementation(async () => new Response(JSON.stringify(enrollment())));

@@ -1132,7 +1132,7 @@ async function readPublicationCatalog(
   const docs = extractRemoteObjectTypeDocs({ docs: rows })
     .filter(doc => types.some(type => matchesRequestedType(doc, type)));
   const prefix = appOwnedSqlTablePrefix(binding.runtimeTenantId, binding.appKey);
-  const protectedSlugs = new Set<string>();
+  const candidates = new Map<string, { id: string; version: string; requiresGrant: boolean }>();
   for (const doc of docs) {
     if (!doc.status) throw new Error(`The runtime catalog is missing the status for ${doc.name}.`);
     if (doc.status !== "published" || (doc.storageBackend ?? "postgresql") !== "postgresql"
@@ -1143,32 +1143,27 @@ async function readPublicationCatalog(
       throw new Error(`The runtime catalog is missing the published SQL binding for ${doc.name}.`);
     }
     if (sql.databaseAlias !== APP_SQL_DATABASE_ALIAS || sql.tenantSchemaStrategy !== 'per-tenant-database') continue;
-    const requested = types.filter(type => matchesRequestedType(doc, type));
-    const changedBinding = requested.some(type => {
-      const next = type.storageBinding?.sql;
-      return (type.storageBackend ?? 'postgresql') !== 'postgresql' || type.storageMetadataStatus !== 'ready'
-        || !next || next.databaseAlias !== sql.databaseAlias || next.tenantSchemaStrategy !== sql.tenantSchemaStrategy
-        || (next.schemaName ?? null) !== (sql.schemaName ?? null) || next.tableName !== sql.tableName;
-    });
-    if (changedBinding) throw new PublishedBindingReviewError([doc.slug ?? doc.name]);
-    if (!sql.tableName.startsWith(prefix)) protectedSlugs.add(doc.slug ?? doc.name);
+    const matches = types.filter(type => matchesRequestedType(doc, type));
+    const [type] = matches;
+    const row = doc.id ? records.get(doc.id) : undefined;
+    if (!doc.id || !doc.slug || matches.length !== 1 || type.name !== doc.name || type.slug !== doc.slug
+      || docs.some(other => other !== doc && matchesRequestedType(other, type))
+      || !row || row.scope !== 'tenant' || (isRecord(row.tenant) ? row.tenant.id : row.tenant) !== binding.runtimeTenantId
+      || typeof row.updatedAt !== 'string' || !row.updatedAt) {
+      throw new PublishedBindingReviewError([doc.slug ?? doc.name]);
+    }
+    const next = type.storageBinding?.sql;
+    if ((type.storageBackend ?? 'postgresql') !== 'postgresql' || type.storageMetadataStatus !== 'ready'
+      || !next || next.databaseAlias !== sql.databaseAlias || next.tenantSchemaStrategy !== sql.tenantSchemaStrategy
+      || (next.schemaName ?? null) !== (sql.schemaName ?? null) || next.tableName !== sql.tableName) {
+      throw new PublishedBindingReviewError([doc.slug]);
+    }
+    candidates.set(doc.slug, { id: doc.id, version: row.updatedAt, requiresGrant: !sql.tableName.startsWith(prefix) });
   }
-  if (protectedSlugs.size) {
-    const conflict = new PublishedBindingReviewError([...protectedSlugs]);
+  const verified = new Set<string>();
+  if (candidates.size) {
+    const conflict = new PublishedBindingReviewError([...candidates.keys()]);
     if (!enrollmentId) throw conflict;
-    const matched = rows.filter((row) => protectedSlugs.has(String(row.slug)));
-    if (
-      matched.length !== protectedSlugs.size ||
-      matched.some(
-        (row) =>
-          !row.id ||
-          typeof row.updatedAt !== 'string' ||
-          !row.updatedAt ||
-          row.scope !== 'tenant' ||
-          (isRecord(row.tenant) ? row.tenant.id : row.tenant) !== binding.runtimeTenantId,
-      )
-    )
-      throw conflict;
     const response = await appClient.previewAppObjectTypeManifest(
       binding.appKey,
       toAppManifestObjectTypes(types),
@@ -1184,25 +1179,21 @@ async function readPublicationCatalog(
       result.appKey !== binding.appKey ||
       typeof result.enrollmentId !== 'string' ||
       result.enrollmentId !== enrollmentId ||
-      !Array.isArray(result.objectTypes) ||
-      result.objectTypes.length !== matched.length
+      !Array.isArray(result.objectTypes)
     )
       throw conflict;
-    const permissions = result.objectTypes.filter(isRecord);
-    for (const row of matched) {
-      const pins = permissions.filter(
-        (pin) =>
-          pin.slug === row.slug &&
-          pin.id === row.id &&
-          pin.version === row.updatedAt &&
-          typeof pin.grantId === 'string' &&
-          pin.grantId &&
-          typeof pin.changed === 'boolean',
-      );
-      if (pins.length !== 1) throw conflict;
+    for (const pin of result.objectTypes) {
+      if (!isRecord(pin) || typeof pin.slug !== 'string') throw conflict;
+      const candidate = candidates.get(pin.slug);
+      if (!candidate || verified.has(pin.slug) || pin.id !== candidate.id || pin.version !== candidate.version
+        || typeof pin.grantId !== 'string' || !pin.grantId.trim() || typeof pin.changed !== 'boolean') throw conflict;
+      verified.add(pin.slug);
+    }
+    for (const [slug, candidate] of candidates) {
+      if (candidate.requiresGrant && !verified.has(slug)) throw new PublishedBindingReviewError([slug]);
     }
   }
-  const ordinaryTypes = types.filter(type => !protectedSlugs.has(type.slug ?? deriveObjectTypeSlugV1(type.name)));
+  const ordinaryTypes = types.filter(type => !verified.has(type.slug ?? deriveObjectTypeSlugV1(type.name)));
   if (ordinaryTypes.some(hasLegacyRelationship)) {
     const { ownerTenantId, runtimeTenantId, appKey } = binding;
     const response = await appClient.getAppDeletionPlan(ownerTenantId, appKey, runtimeTenantId);
@@ -1232,7 +1223,7 @@ async function readPublicationCatalog(
         || !modes.length || modes.some(scope => scope.ownershipMode !== 'exclusive')) throw conflict;
     }
   }
-  return {docs,verified:protectedSlugs};
+  return { docs, verified };
 }
 
 function appOwnedStoragePublishGuidance(

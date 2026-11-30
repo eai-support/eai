@@ -3,7 +3,7 @@
 An inherited SQL label can refer to records in the child's dedicated database. Use the published binding for updates and the runtime prefix for new definitions.
 
 - AC-1. Read the exact app, owner and runtime workspace and check provisioning before saving or publishing. Conflicting readiness or an incomplete catalog blocks a seed.
-- AC-2. For an inherited binding, preview the whole manifest through regional PublicAPI. Match each child ID, revision and grant to its bound, ready enrollment. Dry-run performs no schema or record writes. A missing grant or changed binding stops the batch.
+- AC-2. For published dedicated PostgreSQL bindings, preview the whole manifest through regional PublicAPI. Match every returned grant to the bound enrollment and the exact child definition and revision, regardless of table prefix. An inherited prefix requires a grant. A runtime-prefixed table without a grant follows ordinary ownership checks. A changed binding stops the batch. Dry-run performs no schema or record writes.
 - AC-3. A verified grant covers added optional fields and dropdown choices. Preserve existing choices and legacy relationships. After publication, `types diff` reports a field whose type or required flag differs. Ordinary legacy publications still require their existing exclusive claim. Direct CRUD fallback cannot publish an inherited type.
 
 Run `npm test -- tests/integration/types.test.ts tests/unit/type-seed-preflight.test.ts`.
