@@ -29,10 +29,18 @@ export function createManagedSourceValidateCommand(): Command {
         else out.success(`Managed source is ready: ${result.fileCount} app files (${totalBytes} bytes).`);
       } catch (error) {
         const failure = error instanceof ManagedSourceError
-          ? { code: error.code, message: error.message }
+          ? {
+              code: error.code,
+              message: error.message,
+              ...(error.nextAction ? { nextAction: error.nextAction } : {}),
+              ...(error.details ? { details: error.details } : {}),
+            }
           : { code: "SOURCE_VALIDATION_FAILED", message: "Local source validation could not complete. Check the project and retry." };
         if (options.format === "json") out.json({ ...base, status: "failed", error: failure });
-        else out.error(`${failure.code}: ${failure.message}`);
+        else {
+          out.error(`${failure.code}: ${failure.message}`);
+          if (failure.nextAction) out.info(failure.nextAction);
+        }
         process.exitCode = 1;
       }
     });

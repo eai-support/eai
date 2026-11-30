@@ -366,6 +366,30 @@ describe('eai deploy app --target eai', () => {
     expect(receipt.bundleSha256).toBe(result.bundleSha256);
   });
 
+  test('blocks ignored local source before preparing an upload', async () => {
+    await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+    await writeFile(join(projectRoot, '.eai-manifest.json'), JSON.stringify({ template: { commit: 'a'.repeat(40) } }));
+    await exec('git', ['init', '-b', 'main'], { cwd: projectRoot });
+    await exec('git', ['add', '--', 'eai.runtime.json', '.eai-manifest.json'], { cwd: projectRoot });
+    await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Initial scaffold from template\n\nCreated by: eai init'], { cwd: projectRoot });
+    const ignoredPath = 'local-note.md';
+    await writeFile(join(projectRoot, '.git/info/exclude'), ignoredPath + '\n');
+    await writeFile(join(projectRoot, ignoredPath), 'local review fixture');
+    const fetchMock = stubManagedOperation();
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+    await eaiManagedDeployCommand.parseAsync(['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--source', 'eai-managed', '--format', 'json'], { from: 'user' });
+
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''))).toMatchObject({
+      ok: false,
+      error: { code: 'SOURCE_IGNORED_FILES', details: { paths: [ignoredPath] } },
+    });
+    const urls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(urls.some(url => url.endsWith('/cli-managed-source/preparations') || url.includes('/cli-managed-source/uploads/'))).toBe(false);
+    await expect(readFile(join(projectRoot, '.eai/cli-managed-source-receipt.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   test.each(['eai-managed', 'customer-owned'] as const)('requires browser verification before accepting the %s source choice', async source => {
     await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
     const identity = stubManagedOperation().getMockImplementation()!;

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -30,7 +30,7 @@ const RESERVED_PREFIXES = [
   'src/components/generated-workflow/', 'src/lib/generated-workflow/', 'src/lib/platform/',
 ];
 const RESERVED_FILES = new Set(['Dockerfile', 'src/auth.ts', 'src/middleware.ts', 'src/lib/api-helpers.ts', 'src/eai.config/register.ts', 'src/eai.config/deployment-contract.ts']);
-const NON_SOURCE_ROOTS = new Set(['.git', '.next', 'node_modules', '.specify', '.claude', '.agents', '.gemini', '.grok', '.system', '.eai', '.vscode', '.cursor', '.codex', 'coverage', 'test-results', 'playwright-report']);
+const NON_SOURCE_ROOTS = new Set(['.next', 'node_modules', '.specify', '.claude', '.agents', '.gemini', '.grok', '.system', '.eai', '.vscode', '.cursor', '.codex', 'coverage', 'test-results', 'playwright-report']);
 const NON_SOURCE_FILES = new Set(['.eai-manifest.json', '.DS_Store', '.last_package_hash', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'GROK.md', 'codex-config.toml', 'next-env.d.ts', 'tsconfig.tsbuildinfo', '.github/copilot-instructions.md']);
 const NON_SOURCE_PREFIXES = ['.husky/_/', '.github/prompts/', '.github/skills/', '.github/instructions/', '.github/agents/'];
 const EVIDENCE_TEST_PATH = 'tests/source-unknown-deployment-evidence.test.mjs';
@@ -118,7 +118,8 @@ function isCredentialPath(path: string): boolean {
 }
 
 function isNonSourcePath(path: string): boolean {
-  return NON_SOURCE_ROOTS.has(path.split('/')[0]) || NON_SOURCE_FILES.has(path) || NON_SOURCE_PREFIXES.some(prefix => path.startsWith(prefix))
+  const parts = path.split('/');
+  return parts.includes('.git') || NON_SOURCE_ROOTS.has(parts[0]) || NON_SOURCE_FILES.has(path) || NON_SOURCE_PREFIXES.some(prefix => path.startsWith(prefix))
     || (!path.startsWith('src/') && !path.startsWith('public/') && isCredentialPath(path));
 }
 
@@ -212,7 +213,7 @@ async function readBoundedSourceFile(
   }
 }
 
-/** Enumerate the current snapshot, including ignored app files, without following local links. */
+/** Inventory local files for deployment-control validation and source selection. */
 async function sourceInventory(
   root: string,
   rootBinding: ManagedProjectRootBinding,
@@ -252,6 +253,100 @@ async function sourceInventory(
   return files.sort();
 }
 
+async function readSourceGit(binding: ManagedProjectRootBinding, args: string[]): Promise<string> {
+  await assertSourceProjectRoot(binding);
+  const { stdout } = await exec('git', args, { cwd: binding.path, maxBuffer: 4 * 1024 * 1024 });
+  await assertSourceProjectRoot(binding);
+  return stdout;
+}
+
+async function inspectSourceGit(
+  rootBinding: ManagedProjectRootBinding,
+  paths: readonly string[],
+): Promise<{ indexedModes: Map<string, '100644' | '100755'>; indexSnapshot?: string }> {
+  const ignoredPaths: string[] = [];
+  const indexedModes = new Map<string, '100644' | '100755'>();
+  // Windows has no executable file bit. Keep each repository's reviewed Git modes.
+  const windowsIndexes: string[] | undefined = process.platform === 'win32' ? [] : undefined;
+
+  async function inspectRepository(binding: ManagedProjectRootBinding, prefix: string, candidates: readonly string[]): Promise<void> {
+    const index = await readSourceGit(binding, ['ls-files', '--stage', '-z']);
+    windowsIndexes?.push(prefix, index);
+    const submodules = new Map<string, string[]>();
+    for (const entry of index.split('\0')) {
+      if (!entry) continue;
+      const match = /^(\d{6}) (?:[a-f0-9]{40}|[a-f0-9]{64}) ([0-3])\t([\s\S]+)$/.exec(entry);
+      if (!match) throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Resolve the source index before publishing. Its file modes are invalid.');
+      const [, mode, stage, path] = match;
+      if (mode === '160000' && stage === '0') {
+        submodules.set(path, []);
+        continue;
+      }
+      if (!windowsIndexes || !isManagedAppSourcePath(prefix + path)) continue;
+      if (stage !== '0' || (mode !== '100644' && mode !== '100755')) {
+        throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Resolve the source index before publishing. Only regular, unconflicted app files are supported.');
+      }
+      indexedModes.set(prefix + path, mode);
+    }
+
+    const localPaths: string[] = [];
+    const submoduleEntries = [...submodules];
+    for (const path of candidates) {
+      const submodule = submoduleEntries.find(([name]) => path.startsWith(name + '/'));
+      if (submodule) {
+        const [name, submodulePaths] = submodule;
+        submodulePaths.push(path.slice(name.length + 1));
+      } else {
+        localPaths.push(path);
+      }
+    }
+
+    if (localPaths.length) {
+      const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
+        cwd: binding.path,
+        encoding: 'utf8',
+        input: localPaths.join('\0') + '\0',
+      });
+      await assertSourceProjectRoot(binding);
+      if (result.error || (result.status !== 0 && result.status !== 1)) {
+        throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not check ignore rules for the local source. Verify the project Git working tree and retry.');
+      }
+      for (const path of result.stdout.split('\0')) {
+        if (path) ignoredPaths.push(prefix + path);
+      }
+    }
+
+    for (const [path, submodulePaths] of submoduleEntries) {
+      if (!submodulePaths.length) continue;
+      const submodule = await bindSourceProjectRoot(join(binding.path, path), 'SOURCE_PATH_INVALID');
+      if (!isContained(binding.path, submodule.path)) {
+        throw new ManagedSourceError('SOURCE_PATH_INVALID', 'The submodule working tree escaped the app directory.');
+      }
+      const gitRoot = (await readSourceGit(submodule, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+      if (await realpath(gitRoot) !== submodule.path) {
+        throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not verify the submodule ' + JSON.stringify(prefix + path) + '. Initialize its checkout and retry.');
+      }
+      await inspectRepository(submodule, prefix + path + '/', submodulePaths);
+    }
+  }
+
+  await inspectRepository(rootBinding, '', paths);
+  await assertSourceProjectRoot(rootBinding);
+  if (ignoredPaths.length) {
+    ignoredPaths.sort();
+    const listedPaths = ignoredPaths.map(path => JSON.stringify(path)).join(', ');
+    throw new ManagedSourceError(
+      'SOURCE_IGNORED_FILES',
+      `Git ignores ${listedPaths}, which managed publication would include.`,
+      {
+        nextAction: 'Track files needed to build or run the app and move local-only files outside the project or into test-results/.',
+        details: { paths: ignoredPaths },
+      },
+    );
+  }
+  return { indexedModes, indexSnapshot: windowsIndexes && JSON.stringify(windowsIndexes) };
+}
+
 /** Local history binds the init pin and manifest-only migrations; the server independently authorizes each reviewed template. */
 export async function buildCliManagedSourceBundle(projectRoot: string): Promise<{ bundle: CliManagedSourceBundle; totalBytes: number }> {
   const rootBinding = await bindSourceProjectRoot(resolve(projectRoot), 'SOURCE_PATH_INVALID');
@@ -262,12 +357,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   const manifest = JSON.parse((await readBoundedSourceFile(root, '.eai-manifest.json', rootBinding)).bytes.toString('utf8')) as { template?: { commit?: unknown; repo?: unknown } };
   const templateCommitSha = manifest.template?.commit;
   if (typeof templateCommitSha !== 'string' || !/^[a-f0-9]{40}$/.test(templateCommitSha)) throw new ManagedSourceError('TEMPLATE_PIN_REQUIRED', 'EAI-maintained source requires an exact reviewed template pin from eai init; enroll a custom template before using this source option.');
-  const git = async (args: string[]): Promise<string> => {
-    await assertSourceProjectRoot(rootBinding);
-    const output = (await exec('git', args, { cwd: root, maxBuffer: 4 * 1024 * 1024 })).stdout;
-    await assertSourceProjectRoot(rootBinding);
-    return output;
-  };
+  const git = (args: string[]): Promise<string> => readSourceGit(rootBinding, args);
   const initialCommits = (await git(['rev-list', '--max-parents=0', 'HEAD'])).trim().split('\n');
   if (initialCommits.length !== 1 || !/^[a-f0-9]{40}$/.test(initialCommits[0])) throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Restore the original eai init scaffold history before publishing EAI-maintained source.');
   const initialCommit = initialCommits[0];
@@ -351,6 +441,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   }
   const paths = inventory.filter(path => isManagedAppSourcePath(path));
   if (paths.length < 1 || paths.length > CLI_MANAGED_SOURCE_LIMITS.maxFiles) throw new ManagedSourceError('SOURCE_FILE_COUNT_LIMIT', 'EAI-maintained source requires 1 to 500 app-owned files.');
+  const { indexedModes, indexSnapshot } = await inspectSourceGit(rootBinding, paths);
   if (paths.includes(EVIDENCE_TEST_PATH)) {
     const localTest = await readBoundedSourceFile(root, EVIDENCE_TEST_PATH, rootBinding);
     const canonicalTest = await readFile(join(canonicalManagedDeployResourceRoot(), EVIDENCE_TEST_PATH));
@@ -360,19 +451,6 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
         `The scaffold's ${EVIDENCE_TEST_PATH} does not match the reviewed deployment workflow. Review the current app-template test, commit the migration, then retry the source review.`,
       );
     }
-  }
-  // Windows has no executable file bit; retain the Git index's reviewed mode for tracked files.
-  const indexedModes = new Map<string, '100644' | '100755'>();
-  const indexedFiles = process.platform === 'win32' ? await git(['ls-files', '--stage', '-z']) : undefined;
-  for (const entry of indexedFiles?.split('\0') ?? []) {
-    if (!entry) continue;
-    const match = /^(\d{6}) [a-f0-9]{40} (\d)\t(.+)$/.exec(entry);
-    if (!match) throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Resolve the source index before publishing; its file modes are invalid.');
-    if (!isManagedAppSourcePath(match[3])) continue;
-    if (match[2] !== '0' || !['100644', '100755'].includes(match[1])) {
-      throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Resolve the source index before publishing; only regular, unconflicted app files are supported.');
-    }
-    indexedModes.set(match[3], match[1] as '100644' | '100755');
   }
   const files: CliManagedSourceFile[] = [];
   const identities = new Map<string, Stats>([['.eai-manifest.json', manifestStatus]]);
@@ -398,7 +476,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   }
   const configHash = await buildManagedDeployConfigHash(root, rootBinding);
   await assertSourceProjectRoot(rootBinding);
-  if (indexedFiles !== undefined && indexedFiles !== await git(['ls-files', '--stage', '-z'])) {
+  if (indexSnapshot !== (await inspectSourceGit(rootBinding, paths)).indexSnapshot) {
     throw new ManagedSourceError('SOURCE_CHANGED_DURING_READ', 'Source file permissions changed in the index during packaging. Retry after editing has stopped.');
   }
   // INVARIANT: later reads must not conceal an edit to a file already captured in this snapshot.
