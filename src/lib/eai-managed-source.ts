@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -212,7 +212,7 @@ async function readBoundedSourceFile(
   }
 }
 
-/** Enumerate the current snapshot, including ignored app files, without following local links. */
+/** Inventory local files for deployment-control validation and source selection. */
 async function sourceInventory(
   root: string,
   rootBinding: ManagedProjectRootBinding,
@@ -250,6 +250,35 @@ async function sourceInventory(
   }
   await visit('');
   return files.sort();
+}
+
+async function assertNoIgnoredSourcePaths(
+  rootBinding: ManagedProjectRootBinding,
+  paths: readonly string[],
+): Promise<void> {
+  await assertSourceProjectRoot(rootBinding);
+  const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
+    cwd: rootBinding.path,
+    encoding: 'utf8',
+    input: paths.join('\0') + '\0',
+  });
+  await assertSourceProjectRoot(rootBinding);
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not check ignore rules for the local source. Verify the project Git working tree and retry.');
+  }
+
+  const ignoredPaths = result.stdout.split('\0').filter(Boolean);
+  if (ignoredPaths.length) {
+    const listedPaths = ignoredPaths.map(path => JSON.stringify(path)).join(', ');
+    throw new ManagedSourceError(
+      'SOURCE_IGNORED_FILES',
+      `Git ignores ${listedPaths}, which managed publication would include.`,
+      {
+        nextAction: 'Track files needed to build or run the app and move local-only files outside the project or into test-results/.',
+        details: { paths: ignoredPaths },
+      },
+    );
+  }
 }
 
 /** Local history binds the init pin and manifest-only migrations; the server independently authorizes each reviewed template. */
@@ -343,6 +372,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   if (excludedChanges.length) throw new ManagedSourceError('SOURCE_SCOPE_UNSUPPORTED', `These changes affect deployment-owned controls and cannot be omitted from the app: ${excludedChanges.join(', ')}. Use the supported runtime contract or enroll the custom runtime before publishing; authored app files are uploaded in full.`);
   const paths = inventory.filter(path => isManagedAppSourcePath(path));
   if (paths.length < 1 || paths.length > CLI_MANAGED_SOURCE_LIMITS.maxFiles) throw new ManagedSourceError('SOURCE_FILE_COUNT_LIMIT', 'EAI-maintained source requires 1 to 500 app-owned files.');
+  await assertNoIgnoredSourcePaths(rootBinding, paths);
   if (paths.includes(EVIDENCE_TEST_PATH)) {
     const localTest = await readBoundedSourceFile(root, EVIDENCE_TEST_PATH, rootBinding);
     const canonicalTest = await readFile(join(canonicalManagedDeployResourceRoot(), EVIDENCE_TEST_PATH));
@@ -393,6 +423,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   if (indexedFiles !== undefined && indexedFiles !== await git(['ls-files', '--stage', '-z'])) {
     throw new ManagedSourceError('SOURCE_CHANGED_DURING_READ', 'Source file permissions changed in the index during packaging. Retry after editing has stopped.');
   }
+  await assertNoIgnoredSourcePaths(rootBinding, paths);
   // INVARIANT: later reads must not conceal an edit to a file already captured in this snapshot.
   for (const [path, captured] of identities) {
     const current = await lstat(join(root, path));
