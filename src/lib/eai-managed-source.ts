@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -264,7 +264,6 @@ async function inspectSourceGit(
   rootBinding: ManagedProjectRootBinding,
   paths: readonly string[],
 ): Promise<{ indexedModes: Map<string, '100644' | '100755'>; indexSnapshot?: string }> {
-  const ignoredPaths: string[] = [];
   const indexedModes = new Map<string, '100644' | '100755'>();
   // Windows has no executable file bit. Keep each repository's reviewed Git modes.
   const windowsIndexes: string[] | undefined = process.platform === 'win32' ? [] : undefined;
@@ -289,31 +288,12 @@ async function inspectSourceGit(
       indexedModes.set(prefix + path, mode);
     }
 
-    const localPaths: string[] = [];
     const submoduleEntries = [...submodules];
     for (const path of candidates) {
       const submodule = submoduleEntries.find(([name]) => path.startsWith(name + '/'));
-      if (submodule) {
-        const [name, submodulePaths] = submodule;
-        submodulePaths.push(path.slice(name.length + 1));
-      } else {
-        localPaths.push(path);
-      }
-    }
-
-    if (localPaths.length) {
-      const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
-        cwd: binding.path,
-        encoding: 'utf8',
-        input: localPaths.join('\0') + '\0',
-      });
-      await assertSourceProjectRoot(binding);
-      if (result.error || (result.status !== 0 && result.status !== 1)) {
-        throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not check ignore rules for the local source. Verify the project Git working tree and retry.');
-      }
-      for (const path of result.stdout.split('\0')) {
-        if (path) ignoredPaths.push(prefix + path);
-      }
+      if (!submodule) continue;
+      const [name, submodulePaths] = submodule;
+      submodulePaths.push(path.slice(name.length + 1));
     }
 
     for (const [path, submodulePaths] of submoduleEntries) {
@@ -324,7 +304,7 @@ async function inspectSourceGit(
       }
       const gitRoot = (await readSourceGit(submodule, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
       if (await realpath(gitRoot) !== submodule.path) {
-        throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not verify the submodule ' + JSON.stringify(prefix + path) + '. Initialize its checkout and retry.');
+        throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Git could not verify the submodule ' + JSON.stringify(prefix + path) + '. Initialize its checkout and retry.');
       }
       await inspectRepository(submodule, prefix + path + '/', submodulePaths);
     }
@@ -332,18 +312,6 @@ async function inspectSourceGit(
 
   await inspectRepository(rootBinding, '', paths);
   await assertSourceProjectRoot(rootBinding);
-  if (ignoredPaths.length) {
-    ignoredPaths.sort();
-    const listedPaths = ignoredPaths.map(path => JSON.stringify(path)).join(', ');
-    throw new ManagedSourceError(
-      'SOURCE_IGNORED_FILES',
-      `Git ignores ${listedPaths}, which managed publication would include.`,
-      {
-        nextAction: 'Track files needed to build or run the app and move local-only files outside the project or into test-results/.',
-        details: { paths: ignoredPaths },
-      },
-    );
-  }
   return { indexedModes, indexSnapshot: windowsIndexes && JSON.stringify(windowsIndexes) };
 }
 
