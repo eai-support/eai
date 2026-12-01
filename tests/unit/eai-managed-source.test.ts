@@ -81,6 +81,19 @@ describe('read-only managed source validation command', () => {
     await expect(readFile(join(root, '.eai/cli-managed-source-receipt.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  test('points rejected CI edits to the supported browser test hook', async () => {
+    const root = await project();
+    await put(root, '.github/workflows/ci.yml', 'custom CI');
+    const log = vi.spyOn(output, 'json').mockImplementation(() => undefined);
+    await createManagedSourceValidateCommand().parseAsync(['--project-dir', root, '--format', 'json'], { from: 'user' });
+    const result = log.mock.calls[0][0] as { error: { code: string; message: string } };
+    expect(result.error.code).toBe('SOURCE_SCOPE_UNSUPPORTED');
+    expect(result.error.message).toContain('test:e2e');
+    expect(result.error.message).toContain('tests/e2e');
+    expect(result.error.message).toContain('tests/business-scenarios');
+    expect(await readFile(join(root, '.github/workflows/ci.yml'), 'utf8')).toBe('custom CI');
+  });
+
   test('rejects unsupported output formats before inspecting source', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await createManagedSourceValidateCommand().parseAsync(['--project-dir', '/does-not-exist', '--format', 'yaml'], { from: 'user' });

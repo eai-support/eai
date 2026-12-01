@@ -750,7 +750,10 @@ describe('eai deploy app --target eai', () => {
 
     beforeEach(async () => { await writeFile(join(projectRoot, 'eai.runtime.json'), '{}'); });
 
-    function stubRecovery(operation: Record<string, unknown>): { requests: Array<{ url: string; init?: RequestInit }> } {
+    function stubRecovery(
+      operation: Record<string, unknown>,
+      check = failedCheck,
+    ): { requests: Array<{ url: string; init?: RequestInit }> } {
       const identity = stubManagedOperation(operation).getMockImplementation()!;
       const requests: Array<{ url: string; init?: RequestInit }> = [];
       vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -758,7 +761,7 @@ describe('eai deploy app --target eai', () => {
         requests.push({ url, init });
         if (url === recoveryUrl) return jsonResponse({
           operationId: reviewOperationId, status: 'failed',
-          error: { code: 'managed_review_checks_failed', failedChecks: [failedCheck] },
+          error: { code: 'managed_review_checks_failed', failedChecks: [check] },
         });
         return identity(input);
       }));
@@ -777,8 +780,17 @@ describe('eai deploy app --target eai', () => {
       repoOwner: 'eai-generated-apps', repoName: 'app', configHash: `sha256:${'c'.repeat(64)}`,
     });
 
-    test('reads the exact operation, posts its sealed environment to the Portal and prints the failed checks', async () => {
-      const { requests } = stubRecovery(managedOperation('dev'));
+    test.each([
+      failedCheck,
+      {
+        name: 'chromium (ubuntu-latest, x64)',
+        conclusion: 'failure',
+        checkRunId: 2,
+        workflowRunId: 42,
+        htmlUrl: 'https://github.com/eai-generated-apps/app/actions/runs/42/job/2',
+      },
+    ])('recovers the exact operation and prints $name and the next publish command', async check => {
+      const { requests } = stubRecovery(managedOperation('dev'), check);
       const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       await recover();
       const readIndex = requests.findIndex(({ url }) => url.includes(`/managed-deployments/operations/${reviewOperationId}?`));
@@ -793,9 +805,14 @@ describe('eai deploy app --target eai', () => {
       const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
       expect(result).toMatchObject({
         ok: true, operationId: reviewOperationId, status: 'failed',
-        error: { code: 'managed_review_checks_failed', failedChecks: [{ name: failedCheck.name, conclusion: 'failure', htmlUrl: failedCheck.htmlUrl }] },
+        error: {
+          code: 'managed_review_checks_failed',
+          failedChecks: [{ name: check.name, conclusion: check.conclusion, htmlUrl: check.htmlUrl }],
+        },
       });
-      expect(result.nextAction).toContain(`--environment dev --source eai-managed`);
+      expect(result.nextAction).toBe(
+        `Fix the failing checks in your app, then publish again: eai deploy app planning-portal --target eai --tenant-id ${TENANT_ID} --target-tenant-id ${TENANT_ID} --environment dev --source eai-managed`,
+      );
       expect(process.exitCode).toBe(0);
     });
 

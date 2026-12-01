@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.20 |
-| Released | 2026-11-23 |
-| Last Material Change | Verify published relationships and storage before seeding Object Types. |
-| Source Commit | `c603dfcec2ebb6de15e9a31b05a32f89802fc5c6` |
+| Version | 3.20.21 |
+| Released | 2026-11-30 |
+| Last Material Change | Guide app authors to the approved browser CI hook (#3647) |
+| Source Commit | `29bc5b987e0034105e96fa1d9d834d342a9ace99` |
 
 
 ## Install

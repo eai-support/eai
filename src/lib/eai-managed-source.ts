@@ -430,7 +430,15 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   // Missing root configs retain platform defaults; treating their deletion as source would silently change intent.
   const excludedChanges = [...changes].filter(path => path && !isNonSourcePath(path)
     && (!isManagedAppSourcePath(path) || (ROOT_FILES.has(path) && !current.has(path)))).sort();
-  if (excludedChanges.length) throw new ManagedSourceError('SOURCE_SCOPE_UNSUPPORTED', `These changes affect deployment-owned controls and cannot be omitted from the app: ${excludedChanges.join(', ')}. Use the supported runtime contract or enroll the custom runtime before publishing; authored app files are uploaded in full.`);
+  if (excludedChanges.length) {
+    const browserCi = excludedChanges.includes('.github/workflows/ci.yml')
+      ? ' Keep the scaffold CI workflow and put Playwright specs in tests/e2e or tests/business-scenarios. The stock CI runs the test:e2e script on approved templates with browser CI (introduced in v1.0.25).'
+      : '';
+    throw new ManagedSourceError(
+      'SOURCE_SCOPE_UNSUPPORTED',
+      `These changes affect deployment-owned controls and cannot be omitted from the app: ${excludedChanges.join(', ')}.${browserCi} Use the supported runtime contract or enroll the custom runtime before publishing; authored app files are uploaded in full.`,
+    );
+  }
   const paths = inventory.filter(path => isManagedAppSourcePath(path));
   if (paths.length < 1 || paths.length > CLI_MANAGED_SOURCE_LIMITS.maxFiles) throw new ManagedSourceError('SOURCE_FILE_COUNT_LIMIT', 'EAI-maintained source requires 1 to 500 app-owned files.');
   const { indexedModes, indexSnapshot } = await inspectSourceGit(rootBinding, paths);
