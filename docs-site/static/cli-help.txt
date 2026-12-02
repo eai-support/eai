@@ -611,6 +611,7 @@ Options:
   --target-tenant-id <id>                 Required exact tenant that receives the deployed runtime
   --repo <owner/name>                     Exact GitHub repository
   --source <source>                       Source ownership (eai-managed|customer-owned); required without an interactive prompt
+  --allow-ignored-file <path>             Upload an exact project-relative Git-ignored source file with --source eai-managed (repeatable) (default: [])
   --github-link-session <session-id>      Resume the exact EAI-account GitHub browser verification
   --installation-id <id>                  Exact EAI GitHub App installation ID
   --branch <branch>                       Exact branch to bind and dispatch (default: "main")
@@ -676,10 +677,13 @@ Usage: eai deploy source validate [options]
 Check local app source for EAI-managed publication without publishing
 
 Options:
-  --project-dir <path>  Exact generated-app directory (defaults to the current
-                        project)
-  --format <format>     Output format (text|json) (default: "text")
-  -h, --help            display help for command
+  --project-dir <path>         Exact generated-app directory (defaults to the
+                               current project)
+  --allow-ignored-file <path>  Include an exact project-relative Git-ignored
+                               source file in validation (repeatable) (default:
+                               [])
+  --format <format>            Output format (text|json) (default: "text")
+  -h, --help                   display help for command
 
 ---
 

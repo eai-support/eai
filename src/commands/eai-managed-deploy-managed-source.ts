@@ -153,7 +153,10 @@ export async function resumeManagedSource(
         "The original review has no protected local retry authority.",
         `Restore its original recovery authority before retrying ${operationId}.`,
       );
-    const { bundle } = await buildCliManagedSourceBundle(context.root);
+    const { bundle } = await buildCliManagedSourceBundle(
+      context.root,
+      options.allowIgnoredFile,
+    );
     current = await recoverLegacyCliManagedSourceReview(
       client,
       managedScope,
@@ -178,7 +181,10 @@ export async function resumeManagedSource(
         "The original review has no protected local retry authority.",
         `Restore its original recovery authority before retrying ${operationId}.`,
       );
-    const { bundle } = await buildCliManagedSourceBundle(context.root);
+    const { bundle } = await buildCliManagedSourceBundle(
+      context.root,
+      options.allowIgnoredFile,
+    );
     current = await recoverReviewedCliManagedSourceEvidence(
       client,
       managedScope,
@@ -190,7 +196,7 @@ export async function resumeManagedSource(
     options.retry &&
     (current.status === "accepted" || current.status === "publishing")
   ) {
-    const { bundle } = await buildCliManagedSourceBundle(context.root);
+    const { bundle } = await buildCliManagedSourceBundle(context.root, options.allowIgnoredFile);
     if (current.status === "publishing" && missingCliSourceRetryAuthority) {
       fail(
         "RETRY_AUTHORITY_UNAVAILABLE",
@@ -234,8 +240,11 @@ export async function startManagedSource(
   execution: ManagedDeployExecutionContext,
   link: CliManagedGithubLinkSession,
 ): Promise<void> {
-  const { client, managedScope, context } = execution;
-  const { bundle } = await buildCliManagedSourceBundle(context.root);
+  const { client, managedScope, context, options } = execution;
+  const { bundle } = await buildCliManagedSourceBundle(
+    context.root,
+    options.allowIgnoredFile,
+  );
   await writeCliManagedSourceReceipt(context.root, bundle);
   const submitted = await submitCliManagedSource(
     client,

@@ -40,6 +40,7 @@ import {
   RECOVERY_SOURCE_OPTIONS,
   requireRecoverySourceOptions,
   validateManagedDeployInput,
+  validateManagedSourceRepositoryChoice,
 } from "./eai-managed-deploy-validation.js";
 
 export {
@@ -68,6 +69,12 @@ export const eaiManagedDeployCommand = new Command("app")
   .option(
     "--source <source>",
     "Source ownership (eai-managed|customer-owned); required without an interactive prompt",
+  )
+  .option(
+    "--allow-ignored-file <path>",
+    "Upload an exact project-relative Git-ignored source file with --source eai-managed (repeatable)",
+    (path, previous: string[]) => [...previous, path],
+    [],
   )
   .option(
     "--github-link-session <session-id>",
@@ -250,19 +257,7 @@ before starting another publish. Run eai errors explain managed_source_rejected.
         repo: options.repo,
         format,
       });
-      if (
-        sourceChoice === "eai-managed" &&
-        (options.repo ||
-          options.installationId ||
-          options.commit ||
-          options.branch !== "main")
-      ) {
-        fail(
-          "SOURCE_CHOICE_CONFLICT",
-          "EAI derives the maintained repository, branch and merged commit.",
-          "Omit --repo, --installation-id, --branch and --commit for EAI-maintained local source.",
-        );
-      }
+      validateManagedSourceRepositoryChoice(sourceChoice, options);
       if (
         sourceChoice === "customer-owned" &&
         (!options.repo || !options.installationId)

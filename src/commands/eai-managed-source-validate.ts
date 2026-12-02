@@ -11,8 +11,9 @@ export function createManagedSourceValidateCommand(): Command {
   return new Command("validate")
     .description("Check local app source for EAI-managed publication without publishing")
     .option("--project-dir <path>", "Exact generated-app directory (defaults to the current project)")
+    .option("--allow-ignored-file <path>", "Include an exact project-relative Git-ignored source file in validation (repeatable)", (path, previous: string[]) => [...previous, path], [])
     .option("--format <format>", "Output format (text|json)", "text")
-    .action(async (options: { projectDir?: string; format: string }) => {
+    .action(async (options: { projectDir?: string; allowIgnoredFile: string[]; format: string }) => {
       const base = { schemaVersion: SOURCE_VALIDATION_SCHEMA, sourceMode: "eai-cli-generated" };
       try {
         if (options.format !== "json" && options.format !== "text") {
@@ -20,7 +21,7 @@ export function createManagedSourceValidateCommand(): Command {
         }
         const root = options.projectDir ? resolve(options.projectDir) : await findProjectRoot();
         if (!root) throw new ManagedSourceError("PROJECT_NOT_FOUND", "Run this check inside your generated app or supply --project-dir.");
-        const { bundle, totalBytes } = await buildCliManagedSourceBundle(root);
+        const { bundle, totalBytes } = await buildCliManagedSourceBundle(root, options.allowIgnoredFile);
         const result = {
           ...base, status: "passed", templateCommitSha: bundle.templateCommitSha,
           fileCount: bundle.files.length, totalBytes,

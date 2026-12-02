@@ -179,6 +179,7 @@ const SOURCE_UNKNOWN_APP_FLAGS: Readonly<Record<string, readonly string[]>> = {
 
 const EAI_MANAGED_DEPLOY_FLAGS = [
   '--source',
+  '--allow-ignored-file',
   '--github-link-session',
   '--target',
   '--tenant-id',
@@ -409,6 +410,8 @@ describe("built CLI discovery and error contracts", () => {
     expect(result.stderr).toBe("");
     expect(command).toBeDefined();
     expect(optionNames(command ?? {}).sort()).toEqual([...EAI_MANAGED_DEPLOY_FLAGS].sort());
+    const sourceValidation = findCommand(schema, ["deploy", "source", "validate"]);
+    expect(optionNames(sourceValidation ?? {})).toContain("--allow-ignored-file");
   });
 
   test.each([
