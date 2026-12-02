@@ -1072,12 +1072,101 @@ describe('managed publication authority and readiness', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  test('returns pending review without falsely waiting for customer repository write access', async () => {
+  test('returns pending_review immediately after a single read when wait is false', async () => {
     const client = new PlatformAPIClient('https://api.example.test/public', scope.tenantId);
     const read = vi.spyOn(client, 'getCliManagedSourceOperation').mockResolvedValue(response(operation('pending_review')));
-    const result = await pollCliManagedSource(client, scope, 'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', { wait: true, timeoutMs: 60_000 });
+    const result = await pollCliManagedSource(client, scope, 'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', { wait: false, timeoutMs: 60_000 });
+    expect(result.status).toBe('pending_review');
     expect(classifyCliManagedSourceOperation(result)).toBe('pending');
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('polls through pending_review and deploying until completed and reports elapsed progress', async () => {
+    let now = Date.parse('2026-09-24T00:00:00Z');
+    const client = new PlatformAPIClient('https://api.example.test/public', scope.tenantId);
+    const read = vi.spyOn(client, 'getCliManagedSourceOperation')
+      .mockResolvedValueOnce(response(operation('pending_review')))
+      .mockResolvedValueOnce(response(operation('deploying')))
+      .mockResolvedValueOnce(response(operation('completed')));
+    const delays: number[] = [];
+    const polls: Array<{ status: CliManagedSourceOperation['status']; elapsedMs: number }> = [];
+    const result = await pollCliManagedSource(
+      client,
+      scope,
+      'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      { wait: true, timeoutMs: 60_000 },
+      undefined,
+      {
+        now: () => now,
+        sleep: async ms => { delays.push(ms); now += ms; },
+        onPoll: (op, elapsedMs) => { polls.push({ status: op.status, elapsedMs }); },
+      },
+    );
+    expect(result.status).toBe('completed');
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(delays).toEqual([2_000, 2_000]);
+    expect(polls).toEqual([
+      { status: 'pending_review', elapsedMs: 0 },
+      { status: 'deploying', elapsedMs: 2_000 },
+      { status: 'completed', elapsedMs: 4_000 },
+    ]);
+  });
+
+  test('stops immediately when pending_review transitions to failed', async () => {
+    let now = Date.parse('2026-09-24T00:00:00Z');
+    const client = new PlatformAPIClient('https://api.example.test/public', scope.tenantId);
+    const failedOp: CliManagedSourceOperation = {
+      ...operation('failed'),
+      error: {
+        code: 'managed_review_checks_failed',
+        message: 'Required EAI review checks failed.',
+        failedChecks: [{ name: 'Validate generated source', conclusion: 'failure', htmlUrl: 'https://github.com/eai-generated-apps/app/runs/1' }],
+      },
+    };
+    const read = vi.spyOn(client, 'getCliManagedSourceOperation')
+      .mockResolvedValueOnce(response(operation('pending_review')))
+      .mockResolvedValueOnce(response(failedOp));
+    const delays: number[] = [];
+    const result = await pollCliManagedSource(
+      client,
+      scope,
+      'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      { wait: true, timeoutMs: 60_000 },
+      undefined,
+      {
+        now: () => now,
+        sleep: async ms => { delays.push(ms); now += ms; },
+      },
+    );
+    expect(result.status).toBe('failed');
+    expect(classifyCliManagedSourceOperation(result)).toBe('failed');
+    expect(result.error).toEqual(failedOp.error);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([2_000]);
+  });
+
+  test('polls pending_review with 2s then 5s backoff until timeoutMs deadline', async () => {
+    let now = Date.parse('2026-09-24T00:00:00Z');
+    const client = new PlatformAPIClient('https://api.example.test/public', scope.tenantId);
+    const read = vi.spyOn(client, 'getCliManagedSourceOperation').mockImplementation(async () => response(operation('pending_review')));
+    const delays: number[] = [];
+    const result = await pollCliManagedSource(
+      client,
+      scope,
+      'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      { wait: true, timeoutMs: 40_000 },
+      undefined,
+      {
+        now: () => now,
+        sleep: async ms => { delays.push(ms); now += ms; },
+      },
+    );
+    expect(result.status).toBe('pending_review');
+    expect(classifyCliManagedSourceOperation(result)).toBe('pending');
+    expect(now).toBe(Date.parse('2026-09-24T00:00:40Z'));
+    expect(delays.slice(0, 15)).toEqual(Array(15).fill(2_000));
+    expect(delays.slice(15)).toEqual([5_000, 5_000]);
+    expect(read).toHaveBeenCalledTimes(17);
   });
 
   test('backs off a long publication wait without changing its exact operation or deadline', async () => {

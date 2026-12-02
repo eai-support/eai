@@ -10,12 +10,62 @@ import * as out from "../lib/output.js";
 import {
   ManagedDeployFailure,
   fail,
+  failOperationReadTimeout,
   isRecord,
 } from "./eai-managed-deploy-contract.js";
 import {
   pollExactOperation,
   printOperation,
 } from "./eai-managed-deploy-operation.js";
+
+const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
+const GITHUB_CHECK_URL = /^https:\/\/github\.com\/[\x21-\x7e]{1,400}$/;
+const MAX_PRINTED_FAILED_CHECKS = 20;
+
+export interface ManagedSourceWaitTimeout {
+  readonly timedOut: boolean;
+  readonly elapsedSeconds: number;
+}
+
+export interface ManagedSourceCompletionTiming {
+  readonly waitDeadlineMs?: number;
+  readonly waitElapsedSeconds?: number;
+}
+
+function sanitizeText(value: string, maxLength = 400): string {
+  return value.replace(CONTROL_CHARACTERS, "").slice(0, maxLength);
+}
+
+function printManagedSourceFailureDetails(error: unknown): void {
+  if (!isRecord(error)) return;
+  if (typeof error.message === "string") {
+    const message = sanitizeText(error.message, 500).trim();
+    if (message) out.error(message);
+  }
+  if (!Array.isArray(error.failedChecks)) return;
+  for (const item of error.failedChecks.slice(0, MAX_PRINTED_FAILED_CHECKS)) {
+    if (!isRecord(item)) continue;
+    const name =
+      typeof item.name === "string" ? sanitizeText(item.name, 200).trim() : "";
+    const conclusion =
+      typeof item.conclusion === "string"
+        ? sanitizeText(item.conclusion, 40).trim()
+        : "";
+    const candidate =
+      typeof item.htmlUrl === "string"
+        ? sanitizeText(item.htmlUrl, 400).trim()
+        : "";
+    const htmlUrl = GITHUB_CHECK_URL.test(candidate) ? candidate : "";
+    if (!name && !conclusion && !htmlUrl) continue;
+    const summary = [name, conclusion].filter(Boolean).join(": ");
+    const line = htmlUrl
+      ? summary
+        ? `${summary} - ${htmlUrl}`
+        : htmlUrl
+      : summary;
+    out.info(line);
+  }
+}
 
 /** Emit structured JSON or human error output with optional server-supplied diagnostics and exit status 1. */
 export function printFailure(format: string, error: unknown): void {
@@ -46,19 +96,24 @@ export function printFailure(format: string, error: unknown): void {
   } else {
     out.error(`${failure.code}: ${failure.message}`);
     out.info(failure.nextAction);
-    if (typeof details?.operationId === "string") out.info(`Operation: ${details.operationId}`);
+    if (typeof details?.operationId === "string")
+      out.info(`Operation: ${details.operationId}`);
   }
   process.exitCode = 1;
 }
 
-function managedSourceCommit(operation: CliManagedSourceOperation): string | undefined {
+function managedSourceCommit(
+  operation: CliManagedSourceOperation,
+): string | undefined {
   const references = [
     operation.sourceProvenance?.commitSha,
     operation.review?.mergedCommitSha,
     operation.review?.mergedSha,
   ];
-  const commit = references.find(reference => reference !== undefined);
-  return references.every(reference => reference === undefined || reference === commit)
+  const commit = references.find((reference) => reference !== undefined);
+  return references.every(
+    (reference) => reference === undefined || reference === commit,
+  )
     ? commit
     : undefined;
 }
@@ -66,15 +121,24 @@ function managedSourceCommit(operation: CliManagedSourceOperation): string | und
 export function printManagedSourceOperation(
   format: string,
   operation: CliManagedSourceOperation,
+  waitTimeout?: ManagedSourceWaitTimeout,
 ): void {
   const classification = classifyCliManagedSourceOperation(operation);
-  const command = `eai deploy app ${operation.appKey} --target eai --tenant-id ${operation.tenantId} --target-tenant-id ${operation.targetTenantId} --environment ${operation.environment} --source eai-managed --resume ${operation.operationId} --format json`;
+  const timedOut = waitTimeout?.timedOut === true;
+  const elapsedSeconds = waitTimeout?.elapsedSeconds ?? 0;
+  const scopePrefix = `eai deploy app ${operation.appKey} --target eai --tenant-id ${operation.tenantId} --target-tenant-id ${operation.targetTenantId} --environment ${operation.environment}`;
+  const command = `${scopePrefix} --source eai-managed --resume ${operation.operationId} --format json`;
+  const recoverCommand = `${scopePrefix} --recover-failed-review ${operation.operationId} --format json`;
   const nextAction =
-    operation.status === "pending_review"
-      ? `EAI must complete the bot PR checks and merge before deployment. Resume the exact operation with: ${command}`
-      : classification === "failed" || classification === "incomplete"
-        ? `Ask EAI to repair the reported publication or missing deployment evidence. Read its exact status with: ${command}`
-        : `Continue observing the exact platform operation with: ${command}`;
+    timedOut && operation.status === "pending_review"
+      ? `Review is still pending after ${elapsedSeconds}s. Resume with: ${command}, or if checks failed recover with: ${recoverCommand}`
+      : timedOut
+        ? `Publication is still ${operation.status} after ${elapsedSeconds}s. Continue observing the exact platform operation with: ${command}`
+        : operation.status === "pending_review"
+          ? `EAI must complete the bot PR checks and merge before deployment. Resume the exact operation with: ${command}`
+          : classification === "failed" || classification === "incomplete"
+            ? `Ask EAI to repair the reported publication or missing deployment evidence. Read its exact status with: ${command}`
+            : `Continue observing the exact platform operation with: ${command}`;
   const result = {
     tenantId: operation.tenantId,
     targetTenantId: operation.targetTenantId,
@@ -86,6 +150,7 @@ export function printManagedSourceOperation(
     publicationStatus: operation.status,
     error: operation.error,
     classification,
+    ...(timedOut ? { timedOut: true, waitElapsedSeconds: elapsedSeconds } : {}),
     templateCommitSha: operation.templateCommitSha,
     bundleSha256: operation.bundleSha256,
     configHash: operation.configHash,
@@ -111,13 +176,30 @@ export function printManagedSourceOperation(
   };
   if (format === "json") out.json(result);
   else {
-    out.info(
-      `EAI-maintained publication ${operation.operationId}: ${result.status}`,
-    );
+    if (timedOut) {
+      out.warn(
+        `Timed out waiting for EAI-maintained publication ${operation.operationId} after ${elapsedSeconds}s (status: ${result.status}).`,
+      );
+    } else if (operation.status === "failed") {
+      out.error(
+        `EAI-maintained publication ${operation.operationId}: ${result.status}`,
+      );
+    } else {
+      out.info(
+        `EAI-maintained publication ${operation.operationId}: ${result.status}`,
+      );
+    }
+    if (operation.status === "failed") {
+      printManagedSourceFailureDetails(operation.error);
+    }
     if (result.activeUrl) out.info(`URL: ${result.activeUrl}`);
     out.info(nextAction);
   }
-  if (classification === "failed" || classification === "incomplete")
+  if (
+    classification === "failed" ||
+    classification === "incomplete" ||
+    timedOut
+  )
     process.exitCode = 1;
 }
 
@@ -128,10 +210,31 @@ export async function printManagedSourceCompletion(
   wait: boolean,
   timeoutSeconds: number,
   format: string,
+  timing?: ManagedSourceCompletionTiming,
 ): Promise<void> {
   if (publication.status !== "completed") {
-    printManagedSourceOperation(format, publication);
+    const waitTimeout: ManagedSourceWaitTimeout | undefined =
+      wait && publication.status !== "failed"
+        ? {
+            timedOut: true,
+            elapsedSeconds: timing?.waitElapsedSeconds ?? timeoutSeconds,
+          }
+        : undefined;
+    printManagedSourceOperation(format, publication, waitTimeout);
     return;
+  }
+  let pollWait = wait;
+  let pollTimeoutSeconds = timeoutSeconds;
+  let timedOutBeforeUnifiedPoll = false;
+  if (wait && timing?.waitDeadlineMs !== undefined) {
+    const remainingMs = timing.waitDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      pollWait = false;
+      pollTimeoutSeconds = 1;
+      timedOutBeforeUnifiedPoll = true;
+    } else {
+      pollTimeoutSeconds = Math.max(1, Math.ceil(remainingMs / 1_000));
+    }
   }
   const operation = await pollExactOperation(
     client,
@@ -141,10 +244,19 @@ export async function printManagedSourceCompletion(
       appKey: scope.appKey,
       operationId: publication.operationId,
     },
-    wait,
-    timeoutSeconds,
+    pollWait,
+    pollTimeoutSeconds,
     "eai-cli-generated",
   );
+  if (
+    timedOutBeforeUnifiedPoll &&
+    classifyManagedOperationStatus(operation) === "pending"
+  ) {
+    failOperationReadTimeout(
+      publication.operationId,
+      `Operation ${publication.operationId} is still ${operation.status}.`,
+    );
+  }
   const revision = isRecord(operation.sourceRevision)
     ? operation.sourceRevision
     : undefined;
