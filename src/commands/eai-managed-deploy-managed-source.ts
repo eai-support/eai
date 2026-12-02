@@ -10,6 +10,7 @@ import {
   recoverReviewedCliManagedSourceEvidence,
   resumeCliManagedSourceUpload,
   submitCliManagedSource,
+  type CliManagedSourceOperation,
 } from "../lib/eai-managed-source-client.js";
 import {
   NEW_SOURCE_OPERATION_ACTION,
@@ -19,6 +20,88 @@ import {
 import { saveManagedRecoveryAuthority } from "./eai-managed-deploy-recovery.js";
 import { getActiveProfile } from "../lib/profile.js";
 import { printManagedSourceCompletion } from "./eai-managed-deploy-output.js";
+
+function createRecoveryAuthoritySaver(
+  execution: ManagedDeployExecutionContext,
+): (prepared: { readonly operationId: string }) => Promise<void> {
+  const { client, managedScope, context } = execution;
+  return async (prepared) => {
+    client.assertProfileAuthority();
+    await saveManagedRecoveryAuthority({
+      schema: "eai.managed-recovery-authority.v1",
+      operationId: prepared.operationId,
+      tenantId: managedScope.tenantId,
+      targetTenantId: managedScope.targetTenantId,
+      appKey: managedScope.appKey,
+      actorId: managedScope.actorId,
+      publicApiUrl: context.publicApiUrl,
+      profileName: getActiveProfile(),
+    });
+  };
+}
+
+function updateManagedSourcePollProgress(
+  spinner: ManagedDeployExecutionContext["spinner"],
+  format: string,
+  operation: CliManagedSourceOperation,
+  elapsedMs: number,
+): void {
+  if (format !== "text" || !spinner) return;
+  const elapsedSeconds = Math.max(0, Math.floor(elapsedMs / 1_000));
+  if (operation.status === "pending_review") {
+    spinner.text = `Waiting for EAI review and merge (${elapsedSeconds}s elapsed)...`;
+  } else if (
+    operation.status !== "completed" &&
+    operation.status !== "failed"
+  ) {
+    spinner.text = `Waiting for EAI managed deployment (${operation.status}, ${elapsedSeconds}s elapsed)...`;
+  }
+}
+
+async function waitAndPrintManagedSource(
+  execution: ManagedDeployExecutionContext,
+  operationId: string,
+  initial: CliManagedSourceOperation,
+): Promise<void> {
+  const { client, managedScope, options, timeoutSeconds, spinner, format } =
+    execution;
+  const waitStartedAtMs = Date.now();
+  const waitDeadlineMs = waitStartedAtMs + timeoutSeconds * 1_000;
+  const operation = await pollCliManagedSource(
+    client,
+    managedScope,
+    operationId,
+    { wait: options.wait, timeoutMs: Math.max(0, waitDeadlineMs - Date.now()) },
+    initial,
+    {
+      onPoll: (currentOperation, elapsedMs) => {
+        updateManagedSourcePollProgress(
+          spinner,
+          format,
+          currentOperation,
+          elapsedMs,
+        );
+      },
+    },
+  );
+  spinner?.stop();
+  const waitElapsedSeconds = Math.max(
+    0,
+    Math.floor((Date.now() - waitStartedAtMs) / 1_000),
+  );
+  const remainingTimeoutSeconds = options.wait
+    ? Math.max(1, Math.ceil((waitDeadlineMs - Date.now()) / 1_000))
+    : timeoutSeconds;
+  await printManagedSourceCompletion(
+    client,
+    managedScope,
+    operation,
+    options.wait,
+    remainingTimeoutSeconds,
+    format,
+    options.wait ? { waitDeadlineMs, waitElapsedSeconds } : undefined,
+  );
+}
 
 /** Resume only observes; upload retry requires the orchestrator's protected original receipt. */
 export async function resumeManagedSource(
@@ -31,8 +114,6 @@ export async function resumeManagedSource(
     context,
     options,
     timeoutSeconds,
-    spinner,
-    format,
     missingCliSourceRetryAuthority,
   } = execution;
   let current = await pollCliManagedSource(client, managedScope, operationId, {
@@ -47,27 +128,63 @@ export async function resumeManagedSource(
     );
   }
   // INVARIANT: an expired ticket is omitted; only an advanced review head proves the sealed repair was applied.
-  const unappliedReviewRepair = current.reviewRepair && current.review
-    && (['number', 'headBranch', 'headSha', 'baseSha'] as const).every(
-      key => current.review![key] === current.reviewRepair!.originalReview[key],
+  const unappliedReviewRepair =
+    current.reviewRepair &&
+    current.review &&
+    (["number", "headBranch", "headSha", "baseSha"] as const).every(
+      (key) =>
+        current.review![key] === current.reviewRepair!.originalReview[key],
     );
-  if (options.retry && current.status === 'pending_review' && current.review
-    && current.repository.id && current.repository.nodeId
-    && (!current.reviewRepair || current.upload?.purpose === 'review-repair' || unappliedReviewRepair)
-    && (current.bundleSchemaVersion ?? 'eai.cli_managed_source_bundle.v1') === 'eai.cli_managed_source_bundle.v1') {
-    if (missingCliSourceRetryAuthority) fail('RETRY_AUTHORITY_UNAVAILABLE',
-      'The original review has no protected local retry authority.', `Restore its original recovery authority before retrying ${operationId}.`);
+  if (
+    options.retry &&
+    current.status === "pending_review" &&
+    current.review &&
+    current.repository.id &&
+    current.repository.nodeId &&
+    (!current.reviewRepair ||
+      current.upload?.purpose === "review-repair" ||
+      unappliedReviewRepair) &&
+    (current.bundleSchemaVersion ?? "eai.cli_managed_source_bundle.v1") ===
+      "eai.cli_managed_source_bundle.v1"
+  ) {
+    if (missingCliSourceRetryAuthority)
+      fail(
+        "RETRY_AUTHORITY_UNAVAILABLE",
+        "The original review has no protected local retry authority.",
+        `Restore its original recovery authority before retrying ${operationId}.`,
+      );
     const { bundle } = await buildCliManagedSourceBundle(context.root);
-    current = await recoverLegacyCliManagedSourceReview(client, managedScope, current, bundle);
+    current = await recoverLegacyCliManagedSourceReview(
+      client,
+      managedScope,
+      current,
+      bundle,
+    );
   }
-  if (options.retry && current.status === 'pending_review' && current.review
-    && current.repository.id && current.repository.nodeId
-    && (!current.reviewRepair || current.upload?.purpose === 'review-repair' || unappliedReviewRepair)
-    && current.bundleSchemaVersion === 'eai.cli_managed_source_bundle.v2') {
-    if (missingCliSourceRetryAuthority) fail('RETRY_AUTHORITY_UNAVAILABLE',
-      'The original review has no protected local retry authority.', `Restore its original recovery authority before retrying ${operationId}.`);
+  if (
+    options.retry &&
+    current.status === "pending_review" &&
+    current.review &&
+    current.repository.id &&
+    current.repository.nodeId &&
+    (!current.reviewRepair ||
+      current.upload?.purpose === "review-repair" ||
+      unappliedReviewRepair) &&
+    current.bundleSchemaVersion === "eai.cli_managed_source_bundle.v2"
+  ) {
+    if (missingCliSourceRetryAuthority)
+      fail(
+        "RETRY_AUTHORITY_UNAVAILABLE",
+        "The original review has no protected local retry authority.",
+        `Restore its original recovery authority before retrying ${operationId}.`,
+      );
     const { bundle } = await buildCliManagedSourceBundle(context.root);
-    current = await recoverReviewedCliManagedSourceEvidence(client, managedScope, current, bundle);
+    current = await recoverReviewedCliManagedSourceEvidence(
+      client,
+      managedScope,
+      current,
+      bundle,
+    );
   }
   if (
     options.retry &&
@@ -81,45 +198,35 @@ export async function resumeManagedSource(
         `Restore its original recovery authority and retry ${operationId}; do not start another source operation.`,
       );
     }
-    const uploadExpiresAt = current.upload && Date.parse(current.upload.expiresAt);
-    const uploadExpired = uploadExpiresAt !== undefined &&
-      Number.isFinite(uploadExpiresAt) && uploadExpiresAt <= Date.now();
-    if ((current.status === "accepted" && (missingCliSourceRetryAuthority || !current.upload || uploadExpired)) ||
-        (current.status === "publishing" && (!current.upload || uploadExpired))) {
+    const uploadExpiresAt =
+      current.upload && Date.parse(current.upload.expiresAt);
+    const uploadExpired =
+      uploadExpiresAt !== undefined &&
+      Number.isFinite(uploadExpiresAt) &&
+      uploadExpiresAt <= Date.now();
+    if (
+      (current.status === "accepted" &&
+        (missingCliSourceRetryAuthority || !current.upload || uploadExpired)) ||
+      (current.status === "publishing" && (!current.upload || uploadExpired))
+    ) {
       client.assertProfileAuthority();
       current = await recoverAcceptedCliManagedSourceUpload(
-        client, managedScope, current, bundle,
-        async (prepared) => {
-          client.assertProfileAuthority();
-          await saveManagedRecoveryAuthority({
-            schema: "eai.managed-recovery-authority.v1", operationId: prepared.operationId,
-            tenantId: managedScope.tenantId, targetTenantId: managedScope.targetTenantId,
-            appKey: managedScope.appKey, actorId: managedScope.actorId,
-            publicApiUrl: context.publicApiUrl,
-            profileName: getActiveProfile(),
-          });
-        },
+        client,
+        managedScope,
+        current,
+        bundle,
+        createRecoveryAuthoritySaver(execution),
       );
     } else if (current.upload) {
-      current = await resumeCliManagedSourceUpload(client, managedScope, current, bundle);
+      current = await resumeCliManagedSourceUpload(
+        client,
+        managedScope,
+        current,
+        bundle,
+      );
     }
   }
-  const operation = await pollCliManagedSource(
-    client,
-    managedScope,
-    operationId,
-    { wait: options.wait, timeoutMs: timeoutSeconds * 1_000 },
-    current,
-  );
-  spinner?.stop();
-  await printManagedSourceCompletion(
-    client,
-    managedScope,
-    operation,
-    options.wait,
-    timeoutSeconds,
-    format,
-  );
+  await waitAndPrintManagedSource(execution, operationId, current);
 }
 
 /** SECURITY: save the original profile and actor authority before any managed source upload. */
@@ -127,15 +234,7 @@ export async function startManagedSource(
   execution: ManagedDeployExecutionContext,
   link: CliManagedGithubLinkSession,
 ): Promise<void> {
-  const {
-    client,
-    managedScope,
-    context,
-    options,
-    timeoutSeconds,
-    spinner,
-    format,
-  } = execution;
+  const { client, managedScope, context } = execution;
   const { bundle } = await buildCliManagedSourceBundle(context.root);
   await writeCliManagedSourceReceipt(context.root, bundle);
   const submitted = await submitCliManagedSource(
@@ -143,31 +242,7 @@ export async function startManagedSource(
     managedScope,
     link,
     bundle,
-    async (prepared) => {
-      client.assertProfileAuthority();
-      await saveManagedRecoveryAuthority({
-        schema: "eai.managed-recovery-authority.v1", operationId: prepared.operationId,
-        tenantId: managedScope.tenantId, targetTenantId: managedScope.targetTenantId,
-        appKey: managedScope.appKey, actorId: managedScope.actorId,
-        publicApiUrl: context.publicApiUrl,
-        profileName: getActiveProfile(),
-      });
-    },
+    createRecoveryAuthoritySaver(execution),
   );
-  const operation = await pollCliManagedSource(
-    client,
-    managedScope,
-    submitted.operationId,
-    { wait: options.wait, timeoutMs: timeoutSeconds * 1_000 },
-    submitted,
-  );
-  spinner?.stop();
-  await printManagedSourceCompletion(
-    client,
-    managedScope,
-    operation,
-    options.wait,
-    timeoutSeconds,
-    format,
-  );
+  await waitAndPrintManagedSource(execution, submitted.operationId, submitted);
 }

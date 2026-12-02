@@ -344,7 +344,7 @@ describe('eai deploy app --target eai', () => {
       return identity(input);
     }));
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    await eaiManagedDeployCommand.parseAsync(['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--source', 'eai-managed', '--format', 'json'], { from: 'user' });
+    await eaiManagedDeployCommand.parseAsync(['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--source', 'eai-managed', '--no-wait', '--format', 'json'], { from: 'user' });
     const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
     if (uploadOutcome !== 'accepted') {
       expect(process.exitCode).toBe(1);
@@ -741,6 +741,406 @@ describe('eai deploy app --target eai', () => {
     ], { from: 'user' });
     expect(requests.filter(url => url.includes('/cli-managed-source/operations/')).every(url => url.includes(`environment=${environment}`))).toBe(true);
     expect(JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''))).toMatchObject({ classification: 'succeeded' });
+  });
+
+  describe('waiting through pending_review (Issues2025#3676)', () => {
+    const operationId = 'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const mergedSha = 'a'.repeat(40);
+    const failedCheck = {
+      name: 'Validate generated source',
+      conclusion: 'failure',
+      htmlUrl: 'https://github.com/eai-generated-apps/app/runs/42',
+    };
+
+    function useFastPollClock(): { getNow: () => number; advance: (ms: number) => void; sleeps: number[] } {
+      let now = Date.now();
+      const sleeps: number[] = [];
+      const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        callback: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0 && ms <= 10_000) {
+          sleeps.push(ms);
+          now += ms;
+          queueMicrotask(() => callback(...args));
+          return 0 as unknown as ReturnType<typeof setTimeout>;
+        }
+        return realSetTimeout(callback, ms, ...args);
+      }) as typeof setTimeout);
+      return { getNow: () => now, advance: (ms: number) => { now += ms; }, sleeps };
+    }
+
+    function managedPublication(
+      status: string,
+      overrides: Record<string, unknown> = {},
+    ): Record<string, unknown> {
+      return {
+        ...completedManagedPublication(),
+        status,
+        review: status === 'completed' ? { mergedCommitSha: mergedSha } : undefined,
+        deployment: undefined,
+        ...overrides,
+      };
+    }
+
+    function unifiedManagedOp(
+      overrides: Record<string, unknown> = {},
+    ): Record<string, unknown> {
+      const configHash = typeof overrides.configHash === 'string'
+        ? overrides.configHash
+        : `sha256:${'c'.repeat(64)}`;
+      return {
+        ...completeUnifiedOperation({
+          operationId,
+          sourceMode: 'eai-cli-generated',
+          repoOwner: 'eai-generated-apps',
+          repoName: 'app',
+          commitSha: mergedSha,
+          configHash,
+        }),
+        ...overrides,
+      };
+    }
+
+    test.each(['start', 'resume'] as const)(
+      'polls through pending_review and deploying to unified active operation (%s)',
+      async (mode) => {
+        await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+        let prepared: Record<string, unknown> = {};
+        if (mode === 'start') {
+          await rm(managedDeployStatePath(operationId));
+          await mkdir(join(projectRoot, 'src/app'), { recursive: true, mode: 0o700 });
+          await writeFile(join(projectRoot, 'src/app/page.tsx'), 'export default function Page() { return "local source"; }', { mode: 0o644 });
+          await writeFile(join(projectRoot, '.eai-manifest.json'), JSON.stringify({ template: { commit: mergedSha } }), { mode: 0o644 });
+          await exec('git', ['init', '-b', 'main'], { cwd: projectRoot });
+          await exec('git', ['add', '.'], { cwd: projectRoot });
+          await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Initial scaffold from template\n\nCreated by: eai init'], { cwd: projectRoot });
+        }
+        const identity = stubManagedOperation(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })).getMockImplementation()!;
+        const { sleeps } = useFastPollClock();
+        const sequence = ['pending_review', 'deploying', 'completed'];
+        let publicationReads = 0;
+        let unifiedReads = 0;
+        vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const url = String(input);
+          if (url.endsWith('/cli-managed-source/preparations')) {
+            prepared = JSON.parse(String(init?.body));
+            return jsonResponse(managedPublication('accepted', {
+              templateCommitSha: prepared.templateCommitSha,
+              bundleSha256: prepared.bundleSha256,
+              configHash: prepared.configHash,
+              bundleSchemaVersion: prepared.bundleSchemaVersion,
+              githubLinkSessionId: prepared.githubLinkSessionId,
+              upload: {
+                url: `https://dev-admin-portal.myenterprise.ai/api/platform/generated-apps/cli-managed-source/uploads/${operationId}`,
+                ticket: 'one-use-ticket',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                sha256: prepared.bundleSha256,
+              },
+            }));
+          }
+          if (url.startsWith('https://dev-admin-portal.myenterprise.ai/')) {
+            return jsonResponse({ status: 'pending_review' }, 202);
+          }
+          if (url.includes(`/cli-managed-source/operations/${operationId}?`)) {
+            const nextStatus = sequence[Math.min(publicationReads++, sequence.length - 1)];
+            return jsonResponse(managedPublication(nextStatus, mode === 'start' ? {
+              templateCommitSha: prepared.templateCommitSha,
+              bundleSha256: prepared.bundleSha256,
+              configHash: prepared.configHash,
+              bundleSchemaVersion: prepared.bundleSchemaVersion,
+              githubLinkSessionId: prepared.githubLinkSessionId,
+            } : {}));
+          }
+          if (url.includes(`/managed-deployments/operations/${operationId}?`)) {
+            unifiedReads += 1;
+            const configHash = mode === 'start' ? String(prepared.configHash) : `sha256:${'c'.repeat(64)}`;
+            if (mode === 'resume' && unifiedReads === 1) {
+              return jsonResponse(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review', configHash }));
+            }
+            return jsonResponse(unifiedManagedOp({ configHash }));
+          }
+          return identity(input);
+        }));
+
+        const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+        const args = mode === 'start'
+          ? ['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--source', 'eai-managed', '--wait', '--format', 'json']
+          : ['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--resume', operationId, '--wait', '--format', 'json'];
+        await eaiManagedDeployCommand.parseAsync(args, { from: 'user' });
+        const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+        expect(result).toMatchObject({
+          operationId,
+          source: 'eai-managed',
+          status: 'active',
+          publicationStatus: 'completed',
+          classification: 'succeeded',
+        });
+        expect(process.exitCode).toBe(0);
+        expect(publicationReads).toBe(3);
+        expect(sleeps).toEqual([2_000, 2_000]);
+      },
+    );
+
+    test.each(['json', 'text'] as const)(
+      'stops immediately when pending_review transitions to failed and prints failed check details (%s)',
+      async (format) => {
+        await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+        const identity = stubManagedOperation(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })).getMockImplementation()!;
+        const { sleeps } = useFastPollClock();
+        let publicationReads = 0;
+        let unifiedReads = 0;
+        const failurePayload = {
+          code: 'managed_review_checks_failed',
+          message: 'Required EAI review checks failed.',
+          failedChecks: format === 'text'
+            ? [
+                failedCheck,
+                { name: 'Untrusted link check', conclusion: 'failure', htmlUrl: 'https://evil.example/phish' },
+                { name: '\u0007\u200b  ', conclusion: '\u0000\t', htmlUrl: '\u001f ' },
+              ]
+            : [failedCheck],
+        };
+        vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+          const url = String(input);
+          if (url.includes(`/cli-managed-source/operations/${operationId}?`)) {
+            publicationReads += 1;
+            return jsonResponse(
+              publicationReads === 1
+                ? managedPublication('pending_review')
+                : managedPublication('failed', { error: failurePayload }),
+            );
+          }
+          if (url.includes(`/managed-deployments/operations/${operationId}?`)) {
+            unifiedReads += 1;
+            return jsonResponse(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' }));
+          }
+          return identity(input);
+        }));
+
+        const stdoutLines: string[] = [];
+        const stderrLines: string[] = [];
+        vi.spyOn(process.stdout, 'write').mockImplementation((value) => { stdoutLines.push(String(value)); return true; });
+        vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { stdoutLines.push(args.map(String).join(' ')); });
+        vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { stderrLines.push(args.map(String).join(' ')); });
+
+        await eaiManagedDeployCommand.parseAsync([
+          'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+          '--resume', operationId, '--wait', '--format', format,
+        ], { from: 'user' });
+
+        expect(process.exitCode).toBe(1);
+        expect(publicationReads).toBe(2);
+        expect(unifiedReads).toBe(1);
+        expect(sleeps).toEqual([2_000]);
+        if (format === 'json') {
+          const result = JSON.parse(stdoutLines.join(''));
+          expect(result).toMatchObject({
+            operationId,
+            status: 'failed',
+            classification: 'failed',
+            error: failurePayload,
+          });
+          expect(result).not.toHaveProperty('timedOut');
+          expect(result).not.toHaveProperty('waitElapsedSeconds');
+        } else {
+          const combined = [...stdoutLines, ...stderrLines].join('\n');
+          expect(combined).toContain('Required EAI review checks failed.');
+          expect(combined).toContain(`${failedCheck.name}: ${failedCheck.conclusion} - ${failedCheck.htmlUrl}`);
+          expect(combined).toContain('Untrusted link check: failure');
+          expect(combined).not.toContain('https://evil.example/phish');
+          expect(stdoutLines).toHaveLength(3);
+        }
+      },
+    );
+
+    test.each(['json', 'text'] as const)(
+      'reports elapsed wait time and recovery guidance when --wait --timeout 1 expires in pending_review (%s)',
+      async (format) => {
+        await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+        const identity = stubManagedOperation(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })).getMockImplementation()!;
+        const { sleeps } = useFastPollClock();
+        vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+          const url = String(input);
+          if (url.includes(`/cli-managed-source/operations/${operationId}?`)) {
+            return jsonResponse(managedPublication('pending_review'));
+          }
+          if (url.includes(`/managed-deployments/operations/${operationId}?`)) {
+            return jsonResponse(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' }));
+          }
+          return identity(input);
+        }));
+
+        const stdoutLines: string[] = [];
+        const warnLines: string[] = [];
+        vi.spyOn(process.stdout, 'write').mockImplementation((value) => { stdoutLines.push(String(value)); return true; });
+        vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { stdoutLines.push(args.map(String).join(' ')); });
+        vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { warnLines.push(args.map(String).join(' ')); });
+
+        await eaiManagedDeployCommand.parseAsync([
+          'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+          '--resume', operationId, '--wait', '--timeout', '1', '--format', format,
+        ], { from: 'user' });
+
+        expect(process.exitCode).toBe(1);
+        expect(sleeps).toEqual([1_000]);
+        if (format === 'json') {
+          const result = JSON.parse(stdoutLines.join(''));
+          expect(result).toMatchObject({
+            operationId,
+            status: 'pending_review',
+            classification: 'pending',
+            timedOut: true,
+            waitElapsedSeconds: 1,
+          });
+          expect(result.nextAction).toContain('1s');
+          expect(result.nextAction).toContain(`--resume ${operationId}`);
+          expect(result.nextAction).toContain(`--recover-failed-review ${operationId}`);
+          expect(result.nextAction).not.toContain(`--source eai-managed --recover-failed-review`);
+        } else {
+          const combined = [...stdoutLines, ...warnLines].join('\n');
+          expect(combined).toContain('1s');
+          expect(combined).toContain(`--resume ${operationId}`);
+          expect(combined).toContain(`--recover-failed-review ${operationId}`);
+        }
+      },
+    );
+
+    test('--no-wait returns pending_review immediately on the first read with exit code 0 and no timedOut field', async () => {
+      await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+      const identity = stubManagedOperation(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })).getMockImplementation()!;
+      const { sleeps } = useFastPollClock();
+      let publicationReads = 0;
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input);
+        if (url.includes(`/cli-managed-source/operations/${operationId}?`)) {
+          publicationReads += 1;
+          return jsonResponse(managedPublication('pending_review'));
+        }
+        if (url.includes(`/managed-deployments/operations/${operationId}?`)) {
+          return jsonResponse(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' }));
+        }
+        return identity(input);
+      }));
+
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await eaiManagedDeployCommand.parseAsync([
+        'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+        '--resume', operationId, '--no-wait', '--format', 'json',
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(0);
+      expect(publicationReads).toBe(1);
+      expect(sleeps).toEqual([]);
+      const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+      expect(result).toMatchObject({
+        operationId,
+        status: 'pending_review',
+        classification: 'pending',
+      });
+      expect(result).not.toHaveProperty('timedOut');
+      expect(result).not.toHaveProperty('waitElapsedSeconds');
+    });
+
+    test('shares --timeout budget across managed publication polling and unified operation polling', async () => {
+      await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+      const identity = stubManagedOperation(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })).getMockImplementation()!;
+      const { getNow, sleeps } = useFastPollClock();
+      const startedAt = getNow();
+      const sequence = ['pending_review', 'deploying', 'completed'];
+      let publicationReads = 0;
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input);
+        if (url.includes(`/cli-managed-source/operations/${operationId}?`)) {
+          const nextStatus = sequence[Math.min(publicationReads++, sequence.length - 1)];
+          return jsonResponse(managedPublication(nextStatus));
+        }
+        if (url.includes(`/managed-deployments/operations/${operationId}?`)) {
+          return jsonResponse(unifiedManagedOp({ status: 'building', sourceStatus: 'completed' }));
+        }
+        return identity(input);
+      }));
+
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await eaiManagedDeployCommand.parseAsync([
+        'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+        '--resume', operationId, '--wait', '--timeout', '5', '--format', 'json',
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(1);
+      expect(publicationReads).toBe(3);
+      expect(getNow() - startedAt).toBe(5_000);
+      expect(sleeps).toEqual([2_000, 2_000, 1_000]);
+      const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'SOURCE_OPERATION_TIMEOUT' },
+      });
+    });
+
+    test.each([
+      {
+        unifiedStatus: 'building' as const,
+        expectedExitCode: 1,
+        expectedOutput: { ok: false, error: { code: 'SOURCE_OPERATION_TIMEOUT' } },
+      },
+      {
+        unifiedStatus: 'active' as const,
+        expectedExitCode: 0,
+        expectedOutput: {
+          operationId,
+          source: 'eai-managed',
+          status: 'active',
+          publicationStatus: 'completed',
+          classification: 'succeeded',
+        },
+      },
+    ])(
+      'handles zero remaining --timeout budget before unified poll when unified status is $unifiedStatus',
+      async ({ unifiedStatus, expectedExitCode, expectedOutput }) => {
+        await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+        const identity = stubManagedOperation(unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })).getMockImplementation()!;
+        const { getNow, advance, sleeps } = useFastPollClock();
+        const startedAt = getNow();
+        const sequence = ['pending_review', 'deploying', 'completed'];
+        let publicationReads = 0;
+        let unifiedReads = 0;
+        vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+          const url = String(input);
+          if (url.includes(`/cli-managed-source/operations/${operationId}?`)) {
+            const nextStatus = sequence[Math.min(publicationReads++, sequence.length - 1)];
+            if (nextStatus === 'completed') advance(1_000);
+            return jsonResponse(managedPublication(nextStatus));
+          }
+          if (url.includes(`/managed-deployments/operations/${operationId}?`)) {
+            unifiedReads += 1;
+            return jsonResponse(
+              unifiedReads === 1
+                ? unifiedManagedOp({ status: 'pending', sourceStatus: 'pending_review' })
+                : unifiedManagedOp({ status: unifiedStatus, sourceStatus: 'completed' }),
+            );
+          }
+          return identity(input);
+        }));
+
+        const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+        await eaiManagedDeployCommand.parseAsync([
+          'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+          '--resume', operationId, '--wait', '--timeout', '5', '--format', 'json',
+        ], { from: 'user' });
+
+        expect(process.exitCode).toBe(expectedExitCode);
+        expect(publicationReads).toBe(3);
+        expect(unifiedReads).toBe(2);
+        expect(getNow() - startedAt).toBe(5_000);
+        expect(sleeps).toEqual([2_000, 2_000]);
+        const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+        expect(result).toMatchObject(expectedOutput);
+      },
+    );
   });
 
   describe('--recover-failed-review', () => {
