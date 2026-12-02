@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -334,6 +334,79 @@ describe('public documentation release qualification', () => {
     const owner = readFileSync(path.join(repoRoot, 'release.sh'), 'utf8').split('if [[ "$RELEASE_PHASE" == "publish" ]]; then').at(-1) || '';
     expect(owner.slice(0, owner.indexOf('git push origin "$TAG_NAME"'))).not.toContain('wait_for_main_docs_run');
     expect(owner).toContain('wait_for_release_run "$TAG_NAME"');
+  });
+
+  test.each([
+    ['release.sh', 'git tag -a "$TAG_NAME"'],
+    ['.github/workflows/release.yml', 'npm publish --access public --provenance'],
+    ['.github/workflows/sync-linked-sources.yml', 'git commit -m "chore: sync linked sources'],
+  ])('%s checks template approval before publication', (file, publish) => {
+    const release = readFileSync(path.join(repoRoot, file), 'utf8');
+    const approval = release.indexOf('node scripts/verify-platform-approved-template.cjs');
+    expect(approval).toBeGreaterThan(-1);
+    expect(release.indexOf(publish)).toBeGreaterThan(approval);
+  });
+
+  test.each([
+    { latestAfterPreflight: 'v3.20.1', reachesTag: true },
+    { latestAfterPreflight: 'v3.20.3', reachesTag: false },
+  ])('rechecks the latest tag after release preflight ($latestAfterPreflight)', ({ latestAfterPreflight, reachesTag }) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'eai-release-tag-order-'));
+    try {
+      const bin = path.join(root, 'bin');
+      for (const directory of ['bin', 'scripts', 'resources', '.eai']) mkdirSync(path.join(root, directory));
+      cpSync(path.join(repoRoot, 'release.sh'), path.join(root, 'release.sh'));
+      cpSync(path.join(repoRoot, 'scripts/verify-platform-approved-template.cjs'), path.join(root, 'scripts/verify-platform-approved-template.cjs'));
+
+      const appTemplate = { version: 'v1.0.27', commit: 'a'.repeat(40) };
+      const regions = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-gwc'];
+      writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '3.20.2' }));
+      writeFileSync(path.join(root, 'resources/linked-sources.json'), JSON.stringify({ appTemplate }));
+      writeFileSync(path.join(root, '.eai/platform-approved-app-template.json'), JSON.stringify({
+        schema: 'eai.platform_approved_app_template.v1',
+        bundledTemplateEnvironments: regions,
+        environments: Object.fromEntries(regions.map(region => [region, appTemplate])),
+      }));
+
+      const commands = {
+        git: String.raw`case "$1" in
+  branch) printf 'main\n' ;;
+  status|pull) exit 0 ;;
+  rev-parse) exit 1 ;;
+  ls-remote)
+    if [ "$3" = --refs ]; then
+      tag=v3.20.1
+      if [ -f preflight-done ]; then tag="$EAI_RELEASE_FIXTURE_LATEST_TAG"; fi
+      printf '0000000000000000000000000000000000000000\trefs/tags/%s\n' "$tag"
+    fi
+    ;;
+  tag) printf 'Tag attempt %s\n' "$3"; exit 64 ;;
+  *) exit 65 ;;
+esac`,
+        gh: 'test "$*" = "auth status"',
+        npm: 'test "$*" = "run release:check" && : > preflight-done',
+        curl: 'exit 66',
+      };
+      for (const [name, script] of Object.entries(commands)) {
+        writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+      }
+
+      const result = spawnSync('/bin/bash', ['release.sh', 'patch', 'Fixture release'], {
+        cwd: root,
+        env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, EAI_RELEASE_FIXTURE_LATEST_TAG: latestAfterPreflight },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(reachesTag ? 64 : 1);
+      expect(result.stdout).toContain('✓ release preflight');
+      if (reachesTag) {
+        expect(result.stdout).toContain('Tag attempt v3.20.2');
+      } else {
+        expect(result.stdout).not.toContain('Tag attempt');
+        expect(result.stderr).toContain('Release candidate v3.20.2 is no longer newer than remote tag v3.20.3');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

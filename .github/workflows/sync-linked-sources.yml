@@ -105,6 +105,7 @@ jobs:
       - name: Commit and tag release
         if: steps.drift.outputs.changed == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true'))
         run: |
+          node scripts/verify-platform-approved-template.cjs
           VERSION="${{ env.next_version }}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
