@@ -312,6 +312,14 @@ if [[ "$RELEASE_PHASE" == "publish" ]]; then
     exit 1
   fi
   ensure_no_stale_local_tag "$TAG_NAME"
+
+  LATEST_TAG="$(latest_release_tag)"
+  if ! version_gt "$OLD_VERSION" "${LATEST_TAG#v}"; then
+    echo "✗ Release candidate $TAG_NAME is no longer newer than remote tag $LATEST_TAG" >&2
+    echo "  Sync with origin/main and retry with a newer release candidate." >&2
+    exit 1
+  fi
+
   git tag -a "$TAG_NAME" -m "$MESSAGE"
   git push origin "$TAG_NAME"
   echo "  ✓ pushed $TAG_NAME"
