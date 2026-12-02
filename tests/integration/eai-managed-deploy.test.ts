@@ -290,7 +290,7 @@ describe('eai deploy app --target eai', () => {
     expect(JSON.parse(output.mock.calls.map(call => String(call[0])).join(''))).toMatchObject({ error: { code: 'SOURCE_MOVE_DEPLOYMENT_MISMATCH' } });
   });
 
-  test.each(['accepted', 'lost-response', 'unsafe-directory', 'existing-authority'] as const)('saves original recovery authority before exact managed source upload: %s', async (uploadOutcome) => {
+  test.each(['unapproved', 'accepted', 'lost-response', 'unsafe-directory', 'existing-authority'] as const)('checks ignored file approval and saves recovery authority before source upload: %s', async (uploadOutcome) => {
     const authorityPath = managedDeployStatePath('cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     let retainedAuthority: string | undefined;
     if (uploadOutcome === 'existing-authority') {
@@ -348,8 +348,19 @@ describe('eai deploy app --target eai', () => {
       return identity(input);
     }));
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    await eaiManagedDeployCommand.parseAsync(['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--source', 'eai-managed', '--format', 'json'], { from: 'user' });
+    await eaiManagedDeployCommand.parseAsync([
+      'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID, '--source', 'eai-managed', '--format', 'json',
+      ...(uploadOutcome === 'unapproved' ? [] : ['--allow-ignored-file', ignoredPath]),
+    ], { from: 'user' });
     const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+    if (uploadOutcome === 'unapproved') {
+      expect(process.exitCode).toBe(1);
+      expect(result).toMatchObject({ ok: false, error: { code: 'SOURCE_IGNORED_FILES', details: { paths: [ignoredPath] } } });
+      expect(requests.some(url => url.endsWith('/cli-managed-source/preparations') || url.startsWith('https://dev-admin-portal.myenterprise.ai/'))).toBe(false);
+      await expect(readFile(join(projectRoot, '.eai/cli-managed-source-receipt.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(authorityPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
     if (uploadOutcome !== 'accepted') {
       expect(process.exitCode).toBe(1);
       expect(result).toMatchObject({ ok: false, error: { code: uploadOutcome === 'lost-response' ? 'MANAGED_SOURCE_UPLOAD_UNCERTAIN' : 'MANAGED_SOURCE_RECOVERY_UNAVAILABLE' } });
@@ -1727,11 +1738,11 @@ fi
       .rejects.toMatchObject({ code: 'RETRY_AUTHORITY_UNAVAILABLE' });
   });
 
-  test.each(['missing', 'existing'] as const)('replays an accepted managed publication with %s local authority', async authorityState => {
+  test.each(['missing-authority', 'existing-authority', 'approved-ignored-file', 'unapproved-ignored-file'] as const)('retries the original accepted managed publication: %s', async scenario => {
     const operationId = 'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const authorityPath = managedDeployStatePath(operationId);
     const originalAuthority = await readFile(authorityPath, 'utf8');
-    if (authorityState === 'missing') await rm(authorityPath);
+    if (scenario === 'missing-authority') await rm(authorityPath);
     await mkdir(join(projectRoot, 'src/app'), { recursive: true, mode: 0o700 });
     await writeFile(join(projectRoot, 'src/app/page.tsx'), 'export default function Page() { return "local source"; }', { mode: 0o644 });
     await writeFile(join(projectRoot, 'eai.runtime.json'), '{}', { mode: 0o644 });
@@ -1739,7 +1750,14 @@ fi
     await exec('git', ['init', '-b', 'main'], { cwd: projectRoot });
     await exec('git', ['add', '.'], { cwd: projectRoot });
     await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Initial scaffold from template\n\nCreated by: eai init'], { cwd: projectRoot });
-    const { bundle } = await buildCliManagedSourceBundle(projectRoot);
+    const ignoredPath = 'local-theme.json';
+    const ignoredContents = '{"theme":"blue"}';
+    const originalApprovals = scenario.endsWith('-ignored-file') ? [ignoredPath] : [];
+    if (originalApprovals.length) {
+      await writeFile(join(projectRoot, '.git/info/exclude'), `${ignoredPath}\n`);
+      await writeFile(join(projectRoot, ignoredPath), ignoredContents);
+    }
+    const { bundle } = await buildCliManagedSourceBundle(projectRoot, originalApprovals);
     const original = { ...linkedGitHubSession(), expiresAt: '2000-01-01T00:00:00Z' };
     let request: Record<string, unknown> | undefined;
     let uploads = 0;
@@ -1761,6 +1779,14 @@ fi
         expect(await loadManagedRetryAuthority(operationId, TENANT_ID, TENANT_ID, 'planning-portal'))
           .toMatchObject({ actorId: 'test-user-oid', publicApiUrl: API_BASE });
         expect(init?.headers).toMatchObject({ 'X-EAI-Upload-Ticket': 'original-operation-renewed-ticket' });
+        if (originalApprovals.length) {
+          expect(JSON.parse(String(init?.body)).bundle).toMatchObject({
+            bundleSha256: bundle.bundleSha256,
+            files: expect.arrayContaining([
+              expect.objectContaining({ path: ignoredPath, contentBase64: Buffer.from(ignoredContents).toString('base64') }),
+            ]),
+          });
+        }
         return jsonResponse({ status: 'pending_review' }, 202);
       }
       return identity(input);
@@ -1776,22 +1802,27 @@ fi
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
     });
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    await eaiManagedDeployCommand.parseAsync(['planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID,
-      '--target-tenant-id', TENANT_ID, '--retry', operationId, '--no-wait', '--format', 'json'], { from: 'user' });
-    if (authorityState === 'missing') {
+    await eaiManagedDeployCommand.parseAsync([
+      'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+      '--retry', operationId, '--no-wait', '--format', 'json',
+      ...(scenario === 'approved-ignored-file' ? ['--source', 'eai-managed', '--allow-ignored-file', ignoredPath] : []),
+    ], { from: 'user' });
+    const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+    if (scenario === 'missing-authority' || scenario === 'unapproved-ignored-file') {
       expect(process.exitCode).toBe(1);
       expect(uploads).toBe(0);
       expect(request).toBeUndefined();
-      expect(JSON.parse(output.mock.calls.map(([value]) => String(value)).join('')))
-        .toMatchObject({ ok: false, error: { code: 'RETRY_AUTHORITY_UNAVAILABLE' } });
+      const error = scenario === 'missing-authority'
+        ? { code: 'RETRY_AUTHORITY_UNAVAILABLE' }
+        : { code: 'SOURCE_IGNORED_FILES', details: { paths: [ignoredPath] } };
+      expect(result).toMatchObject({ ok: false, error });
     } else {
       expect(process.exitCode).toBe(0);
       expect(uploads).toBe(1);
       expect(request).toMatchObject({ githubLinkSessionId: 'github-link-123', idempotencyKey: expect.any(String) });
-      expect(JSON.parse(output.mock.calls.map(([value]) => String(value)).join('')))
-        .toMatchObject({ operationId, sourceMode: 'eai-cli-generated', status: 'pending_review' });
+      expect(result).toMatchObject({ operationId, sourceMode: 'eai-cli-generated', status: 'pending_review' });
     }
-    if (authorityState === 'existing') expect(await readFile(authorityPath, 'utf8')).toBe(originalAuthority);
+    if (scenario !== 'missing-authority') expect(await readFile(authorityPath, 'utf8')).toBe(originalAuthority);
   });
 
   test.each(['schema', 'operationId', 'tenantId', 'targetTenantId', 'appKey', 'publicApiUrl', 'actorId', 'profileName'] as const)('never replaces an existing protected recovery binding with changed %s', async field => {

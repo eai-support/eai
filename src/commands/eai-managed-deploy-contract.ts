@@ -34,6 +34,7 @@ export interface ManagedDeployOptions {
   targetTenantId?: string;
   repo?: string;
   source?: string;
+  allowIgnoredFile?: readonly string[];
   githubLinkSession?: string;
   installationId?: string;
   branch: string;

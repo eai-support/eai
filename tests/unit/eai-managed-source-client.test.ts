@@ -719,6 +719,7 @@ describe('managed publication authority and readiness', () => {
       options: {
         target: 'eai', tenantId: scope.tenantId, targetTenantId: scope.targetTenantId,
         source: 'eai-managed', branch: 'main', workflow: '.github/workflows/eai-app.yml',
+        allowIgnoredFile: ['local-settings.json'],
         environment: scope.environment, retry: original.operationId, wait: false, timeout: '1', format: 'json',
       },
       appKey: scope.appKey, targetTenantId: scope.targetTenantId,
@@ -797,7 +798,7 @@ describe('managed publication authority and readiness', () => {
     await resumeManagedSource(execution, fixture.expired.operationId);
     expect(fixture.prepare).toHaveBeenCalledTimes(1);
     expect(fixture.upload).toHaveBeenCalledTimes(1);
-    expect(fixture.build).toHaveBeenCalledExactlyOnceWith(execution.context.root);
+    expect(fixture.build).toHaveBeenCalledExactlyOnceWith(execution.context.root, execution.options.allowIgnoredFile);
   });
 
   test.each(['v1', 'v2'] as const)('already-applied %s review repair remains read-only without an upload ticket', async version => {
@@ -865,7 +866,7 @@ describe('managed publication authority and readiness', () => {
     await resumeManagedSource(execution, fixture.original.operationId);
     expect(fixture.prepare).toHaveBeenCalledTimes(1);
     expect(fixture.upload).toHaveBeenCalledTimes(1);
-    expect(fixture.build).toHaveBeenCalledExactlyOnceWith(execution.context.root);
+    expect(fixture.build).toHaveBeenCalledExactlyOnceWith(execution.context.root, execution.options.allowIgnoredFile);
   });
 
   test.each(['accepted', 'publishing'] as const)('does not renew a still-valid %s upload or replace its ticket', async status => {

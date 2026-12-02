@@ -57,7 +57,7 @@ export async function resumeManagedSource(
     && (current.bundleSchemaVersion ?? 'eai.cli_managed_source_bundle.v1') === 'eai.cli_managed_source_bundle.v1') {
     if (missingCliSourceRetryAuthority) fail('RETRY_AUTHORITY_UNAVAILABLE',
       'The original review has no protected local retry authority.', `Restore its original recovery authority before retrying ${operationId}.`);
-    const { bundle } = await buildCliManagedSourceBundle(context.root);
+    const { bundle } = await buildCliManagedSourceBundle(context.root, options.allowIgnoredFile);
     current = await recoverLegacyCliManagedSourceReview(client, managedScope, current, bundle);
   }
   if (options.retry && current.status === 'pending_review' && current.review
@@ -66,14 +66,14 @@ export async function resumeManagedSource(
     && current.bundleSchemaVersion === 'eai.cli_managed_source_bundle.v2') {
     if (missingCliSourceRetryAuthority) fail('RETRY_AUTHORITY_UNAVAILABLE',
       'The original review has no protected local retry authority.', `Restore its original recovery authority before retrying ${operationId}.`);
-    const { bundle } = await buildCliManagedSourceBundle(context.root);
+    const { bundle } = await buildCliManagedSourceBundle(context.root, options.allowIgnoredFile);
     current = await recoverReviewedCliManagedSourceEvidence(client, managedScope, current, bundle);
   }
   if (
     options.retry &&
     (current.status === "accepted" || current.status === "publishing")
   ) {
-    const { bundle } = await buildCliManagedSourceBundle(context.root);
+    const { bundle } = await buildCliManagedSourceBundle(context.root, options.allowIgnoredFile);
     if (current.status === "publishing" && missingCliSourceRetryAuthority) {
       fail(
         "RETRY_AUTHORITY_UNAVAILABLE",
@@ -136,7 +136,7 @@ export async function startManagedSource(
     spinner,
     format,
   } = execution;
-  const { bundle } = await buildCliManagedSourceBundle(context.root);
+  const { bundle } = await buildCliManagedSourceBundle(context.root, options.allowIgnoredFile);
   await writeCliManagedSourceReceipt(context.root, bundle);
   const submitted = await submitCliManagedSource(
     client,

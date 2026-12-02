@@ -82,6 +82,19 @@ export interface ValidatedManagedDeployInput {
   recoverReviewOperationId?: string;
 }
 
+export function validateManagedSourceRepositoryChoice(
+  source: string | undefined,
+  options: ManagedDeployOptions,
+): void {
+  if (source === "eai-managed" && (options.repo || options.installationId || options.commit || options.branch !== "main")) {
+    fail(
+      "SOURCE_CHOICE_CONFLICT",
+      "EAI derives the maintained repository, branch and merged commit.",
+      "Omit --repo, --installation-id, --branch and --commit for EAI-maintained local source.",
+    );
+  }
+}
+
 /** Reject unsafe caller-controlled scope, recovery and repository identifiers before authentication or I/O. */
 export function validateManagedDeployInput(
   appKeyValue: string,
@@ -166,19 +179,15 @@ export function validateManagedDeployInput(
       "Use the source mode recorded by the exact operation.",
     );
   }
-  if (
-    options.source === "eai-managed" &&
-    (options.repo ||
-      options.installationId ||
-      options.commit ||
-      options.branch !== "main")
-  ) {
+  if (options.allowIgnoredFile?.length &&
+    (options.source !== "eai-managed" || options.resume !== undefined || options.recoverFailedReview !== undefined)) {
     fail(
       "SOURCE_CHOICE_CONFLICT",
-      "EAI derives the maintained repository, branch and merged commit.",
-      "Omit --repo, --installation-id, --branch and --commit for EAI-maintained local source.",
+      "--allow-ignored-file applies to EAI-maintained source publication and upload retries.",
+      "Use --source eai-managed when publishing or retrying with --allow-ignored-file.",
     );
   }
+  validateManagedSourceRepositoryChoice(options.source, options);
   if (
     ((!options.resume && !options.retry) || options.source === "eai-managed") &&
     !MANAGED_DEPLOY_ENVIRONMENTS.has(options.environment)

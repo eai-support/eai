@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add repeatable `--allow-ignored-file` approval for exact Git-ignored paths in
+  EAI-managed deployment and source validation. Unapproved paths block upload,
+  and approved files still go through credential checks.
+
 - Bundle the template v1.0.27 deployment workflow, which repairs the evidence
   check that failed customer-owned deployments. DEV and TEST select v1.0.27;
   PROD stays on v1.0.23, so no release is published from this change.

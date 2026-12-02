@@ -125,6 +125,15 @@ assets, documentation and ordinary config files. Executable script permissions
 are bound into the source digest and retained in GitHub. NCB's generation layout
 does not constrain Installer/CLI source.
 
+If Git ignores a file that EAI would upload, validation and deployment stop and
+report its path. To include a non-secret file you have reviewed, add
+`--allow-ignored-file local-theme.json` to `eai deploy source validate` and to
+`eai deploy app` with `--source eai-managed`. Repeat the option for each exact
+path relative to your app root. The file stays out of your local Git history and
+becomes part of the EAI-maintained GitHub source. Repeat the approvals if you
+use `--retry` to rebuild and upload the same source. Keep secrets and local-only
+files out of the upload.
+
 Deployment-owned Docker, workflow, platform authentication and tenant-binding
 controls remain protected. Credentials, dependencies, build caches and local
 agent state are excluded. A custom runtime needs an approved runtime contract;

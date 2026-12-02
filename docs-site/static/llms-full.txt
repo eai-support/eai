@@ -616,6 +616,7 @@ Options:
   --target-tenant-id <id>                 Required exact tenant that receives the deployed runtime
   --repo <owner/name>                     Exact GitHub repository
   --source <source>                       Source ownership (eai-managed|customer-owned); required without an interactive prompt
+  --allow-ignored-file <path>             Upload an exact project-relative Git-ignored source file with --source eai-managed (repeatable) (default: [])
   --github-link-session <session-id>      Resume the exact EAI-account GitHub browser verification
   --installation-id <id>                  Exact EAI GitHub App installation ID
   --branch <branch>                       Exact branch to bind and dispatch (default: "main")
@@ -679,10 +680,13 @@ Usage: eai deploy source validate [options]
 Check local app source for EAI-managed publication without publishing
 
 Options:
-  --project-dir <path>  Exact generated-app directory (defaults to the current
-                        project)
-  --format <format>     Output format (text|json) (default: "text")
-  -h, --help            display help for command
+  --project-dir <path>         Exact generated-app directory (defaults to the
+                               current project)
+  --allow-ignored-file <path>  Include an exact project-relative Git-ignored
+                               source file in validation (repeatable) (default:
+                               [])
+  --format <format>            Output format (text|json) (default: "text")
+  -h, --help                   display help for command
 ```
 
 ## eai errors --help
@@ -1171,6 +1175,15 @@ complete authored app: frontend and backend code, custom runners, tests, scripts
 assets, documentation and ordinary config files. Executable script permissions
 are bound into the source digest and retained in GitHub. NCB's generation layout
 does not constrain Installer/CLI source.
+
+If Git ignores a file that EAI would upload, validation and deployment stop and
+report its path. To include a non-secret file you have reviewed, add
+`--allow-ignored-file local-theme.json` to `eai deploy source validate` and to
+`eai deploy app` with `--source eai-managed`. Repeat the option for each exact
+path relative to your app root. The file stays out of your local Git history and
+becomes part of the EAI-maintained GitHub source. Repeat the approvals if you
+use `--retry` to rebuild and upload the same source. Keep secrets and local-only
+files out of the upload.
 
 Deployment-owned Docker, workflow, platform authentication and tenant-binding
 controls remain protected. Credentials, dependencies, build caches and local

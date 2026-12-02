@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -263,7 +263,9 @@ async function readSourceGit(binding: ManagedProjectRootBinding, args: string[])
 async function inspectSourceGit(
   rootBinding: ManagedProjectRootBinding,
   paths: readonly string[],
+  approvedIgnoredPaths: ReadonlySet<string>,
 ): Promise<{ indexedModes: Map<string, '100644' | '100755'>; indexSnapshot?: string }> {
+  const ignoredPaths = new Set<string>();
   const indexedModes = new Map<string, '100644' | '100755'>();
   // Windows has no executable file bit. Keep each repository's reviewed Git modes.
   const windowsIndexes: string[] | undefined = process.platform === 'win32' ? [] : undefined;
@@ -288,12 +290,31 @@ async function inspectSourceGit(
       indexedModes.set(prefix + path, mode);
     }
 
+    const localPaths: string[] = [];
     const submoduleEntries = [...submodules];
     for (const path of candidates) {
       const submodule = submoduleEntries.find(([name]) => path.startsWith(name + '/'));
-      if (!submodule) continue;
-      const [name, submodulePaths] = submodule;
-      submodulePaths.push(path.slice(name.length + 1));
+      if (submodule) {
+        const [name, submodulePaths] = submodule;
+        submodulePaths.push(path.slice(name.length + 1));
+      } else {
+        localPaths.push(path);
+      }
+    }
+
+    if (localPaths.length) {
+      const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
+        cwd: binding.path,
+        encoding: 'utf8',
+        input: localPaths.join('\0') + '\0',
+      });
+      await assertSourceProjectRoot(binding);
+      if (result.error || (result.status !== 0 && result.status !== 1)) {
+        throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not check ignore rules for the local source. Verify the project Git working tree and retry.');
+      }
+      for (const path of result.stdout.split('\0')) {
+        if (path) ignoredPaths.add(prefix + path);
+      }
     }
 
     for (const [path, submodulePaths] of submoduleEntries) {
@@ -304,7 +325,7 @@ async function inspectSourceGit(
       }
       const gitRoot = (await readSourceGit(submodule, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
       if (await realpath(gitRoot) !== submodule.path) {
-        throw new ManagedSourceError('SOURCE_BASELINE_REQUIRED', 'Git could not verify the submodule ' + JSON.stringify(prefix + path) + '. Initialize its checkout and retry.');
+        throw new ManagedSourceError('SOURCE_IGNORE_CHECK_FAILED', 'Git could not verify the submodule ' + JSON.stringify(prefix + path) + '. Initialize its checkout and retry.');
       }
       await inspectRepository(submodule, prefix + path + '/', submodulePaths);
     }
@@ -312,11 +333,37 @@ async function inspectSourceGit(
 
   await inspectRepository(rootBinding, '', paths);
   await assertSourceProjectRoot(rootBinding);
+  const unapprovedPaths = [...ignoredPaths].filter(path => !approvedIgnoredPaths.has(path)).sort();
+  if (unapprovedPaths.length) {
+    throw new ManagedSourceError(
+      'SOURCE_IGNORED_FILES',
+      `Git ignores ${unapprovedPaths.map(path => JSON.stringify(path)).join(', ')}, which managed publication would include.`,
+      {
+        nextAction: 'Review each file before uploading. Pass --allow-ignored-file with the exact project-relative path for each intended non-secret file. Move local-only files outside the project or into test-results/.',
+        details: { paths: unapprovedPaths },
+      },
+    );
+  }
+  const invalidApprovals = [...approvedIgnoredPaths].filter(path => !ignoredPaths.has(path)).sort();
+  if (invalidApprovals.length) {
+    throw new ManagedSourceError(
+      'SOURCE_IGNORED_FILE_INVALID',
+      `The requested approvals do not match eligible Git-ignored source files: ${invalidApprovals.map(path => JSON.stringify(path)).join(', ')}.`,
+      {
+        nextAction: 'Use exact project-relative paths to existing Git-ignored app source files with --allow-ignored-file.',
+        details: { paths: invalidApprovals },
+      },
+    );
+  }
   return { indexedModes, indexSnapshot: windowsIndexes && JSON.stringify(windowsIndexes) };
 }
 
 /** Local history binds the init pin and manifest-only migrations; the server independently authorizes each reviewed template. */
-export async function buildCliManagedSourceBundle(projectRoot: string): Promise<{ bundle: CliManagedSourceBundle; totalBytes: number }> {
+export async function buildCliManagedSourceBundle(
+  projectRoot: string,
+  allowedIgnoredFiles: readonly string[] = [],
+): Promise<{ bundle: CliManagedSourceBundle; totalBytes: number }> {
+  const approvedIgnoredPaths = new Set(allowedIgnoredFiles);
   const rootBinding = await bindSourceProjectRoot(resolve(projectRoot), 'SOURCE_PATH_INVALID');
   const root = rootBinding.path;
   const manifestPath = join(root, '.eai-manifest.json');
@@ -409,7 +456,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   }
   const paths = inventory.filter(path => isManagedAppSourcePath(path));
   if (paths.length < 1 || paths.length > CLI_MANAGED_SOURCE_LIMITS.maxFiles) throw new ManagedSourceError('SOURCE_FILE_COUNT_LIMIT', 'EAI-maintained source requires 1 to 500 app-owned files.');
-  const { indexedModes, indexSnapshot } = await inspectSourceGit(rootBinding, paths);
+  const { indexedModes, indexSnapshot } = await inspectSourceGit(rootBinding, paths, approvedIgnoredPaths);
   if (paths.includes(EVIDENCE_TEST_PATH)) {
     const localTest = await readBoundedSourceFile(root, EVIDENCE_TEST_PATH, rootBinding);
     const canonicalTest = await readFile(join(canonicalManagedDeployResourceRoot(), EVIDENCE_TEST_PATH));
@@ -444,7 +491,7 @@ export async function buildCliManagedSourceBundle(projectRoot: string): Promise<
   }
   const configHash = await buildManagedDeployConfigHash(root, rootBinding);
   await assertSourceProjectRoot(rootBinding);
-  if (indexSnapshot !== (await inspectSourceGit(rootBinding, paths)).indexSnapshot) {
+  if (indexSnapshot !== (await inspectSourceGit(rootBinding, paths, approvedIgnoredPaths)).indexSnapshot) {
     throw new ManagedSourceError('SOURCE_CHANGED_DURING_READ', 'Source file permissions changed in the index during packaging. Retry after editing has stopped.');
   }
   // INVARIANT: later reads must not conceal an edit to a file already captured in this snapshot.
