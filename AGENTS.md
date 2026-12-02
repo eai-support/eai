@@ -69,7 +69,8 @@ TypeScript (strict, ESM), Node, Commander.js, npm, Vitest. Do not use the worksp
 - `eai update` upgrades only the CLI package. `eai gofer refresh --check`, `eai doctor --check-updates` and
   `eai template check` are read-only previews; template/UI drift is reviewed and copied manually.
 - **App-template pin release order (`#3639`)**: Before publishing the CLI, verify the bundled `eai-support/eai-app-template`
-  version and commit from `resources/linked-sources.json` in all hosted `TEST` and `PROD` regions (`ae`, `cc`, `gwc` in each).
+  version and commit from `resources/linked-sources.json` in all hosted regions, TEST (`ae`, `cc`, `swc`) and
+  PROD (`ae`, `cc`, `gwc`).
   Use the reviewed `enterpriseaigroup/Infra2025` configuration and the `template-pins-preview` then `template-pins-only`
   workflow for PROD. Record the verified approvals in `.eai/platform-approved-app-template.json`.
   Run `node scripts/verify-platform-approved-template.cjs` to check the release evidence.

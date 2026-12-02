@@ -28,7 +28,7 @@ const expectation = readJson<{
   environments: Record<string, ApprovedTemplate>;
 }>('.eai/platform-approved-app-template.json');
 
-const HOSTED_REGIONS = ['test-ae', 'test-cc', 'test-gwc', 'prod-ae', 'prod-cc', 'prod-gwc'];
+const HOSTED_REGIONS = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-gwc'];
 const INFRA_SOT_FILES = HOSTED_REGIONS.map(name => `config/app-config/${name}.json`);
 const { unapprovedTemplateRegions } = createRequire(import.meta.url)('../../scripts/verify-platform-approved-template.cjs') as {
   unapprovedTemplateRegions: (template: ApprovedTemplate, record: typeof expectation) => string[];
@@ -68,6 +68,15 @@ describe('bundled app template matches the platform-approved pin', () => {
 describe('template approval before CLI publication', () => {
   test('accepts approvals from all hosted TEST and PROD regions', () => {
     expect(unapprovedTemplateRegions(bundled, releaseEvidence)).toEqual([]);
+  });
+
+  test('requires Sweden TEST approval even when retired Germany TEST is recorded', () => {
+    const candidate = {
+      ...releaseEvidence,
+      environments: { ...releaseEvidence.environments, 'test-gwc': bundled },
+      bundledTemplateEnvironments: HOSTED_REGIONS.map(region => region === 'test-swc' ? 'test-gwc' : region),
+    };
+    expect(unapprovedTemplateRegions(bundled, candidate)).toEqual(['test-swc']);
   });
 
   test.each(HOSTED_REGIONS)('requires verified approval in %s', region => {

@@ -1,7 +1,7 @@
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-const HOSTED_REGIONS = ['test-ae', 'test-cc', 'test-gwc', 'prod-ae', 'prod-cc', 'prod-gwc'];
+const HOSTED_REGIONS = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-gwc'];
 const APPROVAL_RECORD = '.eai/platform-approved-app-template.json';
 
 function unapprovedTemplateRegions(template, evidence) {
