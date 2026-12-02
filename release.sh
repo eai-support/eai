@@ -276,10 +276,6 @@ section "Syncing with origin/main"
 git pull --rebase origin main
 echo "  ✓ up to date with origin/main"
 
-section "Running release preflight"
-npm run release:check
-echo "  ✓ release preflight"
-
 OLD_VERSION="$(node -p "require('./package.json').version")"
 LATEST_TAG="$(latest_release_tag)"
 LATEST_TAG_VERSION="${LATEST_TAG#v}"
@@ -295,11 +291,17 @@ if [[ "$RELEASE_PHASE" == "publish" ]]; then
   echo "  Mode: publish merged main"
   echo "  package.json version: $OLD_VERSION"
   echo "  latest tag: ${LATEST_TAG:-none}"
+  section "Checking TEST and PROD template approval"
+  node scripts/verify-platform-approved-template.cjs
 else
   echo "  Mode: prepare release PR"
   echo "  package.json version: $OLD_VERSION"
   echo "  latest tag: ${LATEST_TAG:-none}"
 fi
+
+section "Running release preflight"
+npm run release:check
+echo "  ✓ release preflight"
 
 if [[ "$RELEASE_PHASE" == "publish" ]]; then
   TAG_NAME="v$OLD_VERSION"

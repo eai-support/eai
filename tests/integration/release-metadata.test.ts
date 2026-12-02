@@ -335,6 +335,17 @@ describe('public documentation release qualification', () => {
     expect(owner.slice(0, owner.indexOf('git push origin "$TAG_NAME"'))).not.toContain('wait_for_main_docs_run');
     expect(owner).toContain('wait_for_release_run "$TAG_NAME"');
   });
+
+  test.each([
+    ['release.sh', 'git tag -a "$TAG_NAME"'],
+    ['.github/workflows/release.yml', 'npm publish --access public --provenance'],
+    ['.github/workflows/sync-linked-sources.yml', 'git commit -m "chore: sync linked sources'],
+  ])('%s checks template approval before publication', (file, publish) => {
+    const release = readFileSync(path.join(repoRoot, file), 'utf8');
+    const approval = release.indexOf('node scripts/verify-platform-approved-template.cjs');
+    expect(approval).toBeGreaterThan(-1);
+    expect(release.indexOf(publish)).toBeGreaterThan(approval);
+  });
 });
 
 describe('release metadata updater', () => {

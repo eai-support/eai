@@ -42,6 +42,9 @@ jobs:
             exit 1
           fi
 
+      - name: Verify TEST and PROD template approval
+        run: node scripts/verify-platform-approved-template.cjs
+
       - name: Install dependencies
         run: npm ci
 
