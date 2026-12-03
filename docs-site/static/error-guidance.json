@@ -2091,6 +2091,63 @@
       }
     },
     {
+      "code": "E259",
+      "reasonCode": "credits_exhausted",
+      "title": "This workspace has run out of credits.",
+      "category": "capability",
+      "severity": "error",
+      "appliesTo": [
+        "billing"
+      ],
+      "why": [
+        "AI features, document processing and storage use credits. The workspace, or the workspace that pays for it, has none left, so the platform refused this request.",
+        "Nothing was changed by the refused request.",
+        "Retrying does not help until credits are added or the plan is upgraded."
+      ],
+      "evidenceToCheck": [
+        "HTTP status 402 and the code CREDITS_EXHAUSTED.",
+        "Active workspace in eai whoami.",
+        "Request ID, if the server returned one."
+      ],
+      "diagnostics": [
+        {
+          "command": "eai whoami",
+          "purpose": "Confirm the signed-in user and the workspace that ran out of credits.",
+          "mutates": false
+        }
+      ],
+      "fixes": [
+        {
+          "command": "Ask a workspace admin to top up credits or upgrade the plan in the Admin Portal",
+          "purpose": "Credits and plans are managed in the Admin Portal, not the CLI. Free Experiment workspaces also receive new credits each month.",
+          "mutates": false
+        }
+      ],
+      "retry": {
+        "allowed": false,
+        "stopWhen": [
+          "The code is CREDITS_EXHAUSTED. Retry only after credits are added or the plan is upgraded."
+        ]
+      },
+      "escalation": {
+        "audience": "tenant-admin",
+        "neededWhen": [
+          "The workspace should have credits left but the platform reports none."
+        ],
+        "include": [
+          "active workspace slug",
+          "command that was refused",
+          "request ID if present"
+        ]
+      },
+      "safety": {
+        "mutatesState": false,
+        "mayWriteSecrets": false,
+        "mayDeleteData": false,
+        "publicSafe": true
+      }
+    },
+    {
       "code": "E290",
       "reasonCode": "app_ownership_manifest_not_found",
       "title": "No app ownership record was found for this app in the selected workspace.",
