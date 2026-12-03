@@ -995,6 +995,29 @@ describe('eai provision entra', () => {
       expect(joinedConsoleOutput(log)).toContain(`gh variable set EAI_COMPANY_SIGN_IN_ENABLED --body ${companySignIn}`);
     });
 
+    test.each([
+      ['--redirect-uri', 'https://app.example.test/api/auth/callback/microsoft-entra-id'],
+      ['--force'],
+      ['--rotate-secret'],
+      ['--create-local-secret'],
+    ])('3796-apps-sso-cli:AC-5 a page move with %s on an app with sign-in is refused before any change', async (...extra) => {
+      await setupExistingApp();
+      const before = await readFile(join(env.dir, '.env.local'), 'utf-8');
+      const seen = mockMove(200, { companySignIn: true });
+      vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(provisionCommand.parseAsync(['entra', '--company-sign-in', ...extra], { from: 'user' }))
+        .rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(joinedConsoleOutput(error)).toContain('Run the sign-in page move on its own');
+      expect(seen.bodies).toEqual([]);
+      expect(seen.provisioned).toBe(0);
+      expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
+    });
+
     test('3796-apps-sso-cli:AC-5 a refused move leaves the app and .env.local unchanged', async () => {
       await setupExistingApp();
       const before = await readFile(join(env.dir, '.env.local'), 'utf-8');

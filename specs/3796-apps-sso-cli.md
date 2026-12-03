@@ -32,7 +32,7 @@ do with their records (`appUserPermissions`).
 - AC-2. The runtime contract accepts both settings, refuses invalid values, and makes `NEXT_PUBLIC_EAI_TENANT_ID` optional only in group mode.
 - AC-3. `appUserPermissions` is accepted when absent, empty or a unique subset of the four values, refused otherwise, and published through the app manifest.
 - AC-4. `eai create` forwards `--company-sign-in` to `init`, which records the setting and asks for company sign-in when it provisions sign-in.
-- AC-5. On an app with sign-in, the flag moves it between pages, records the confirmed setting, and a refused move changes nothing.
+- AC-5. On an app with sign-in, the flag moves it between pages and records the confirmed setting; a refused move, or a move combined with other options, changes nothing and exits non-zero.
 
 ## Out of scope
 

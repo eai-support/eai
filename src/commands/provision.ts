@@ -438,6 +438,15 @@ Diagnostics:
       process.exit(1);
     }
 
+    // A page move on an app with sign-in runs on its own, so no other requested change is silently skipped.
+    const otherEntraChanges = Boolean((options.redirectUri as string[] | undefined)?.length || options.force || options.rotateSecret
+      || options.deauthorize || options.createLocalSecret || options.reissueLocalSecret);
+    if (options.companySignIn !== undefined && hasUsableLocalEntraClientId(env) && otherEntraChanges) {
+      out.error('Run the sign-in page move on its own: `eai provision entra --company-sign-in` (or `--no-company-sign-in`).');
+      out.info('Then run the other options in a separate `eai provision entra` command. Nothing was changed.');
+      process.exit(1);
+    }
+
     // Check if ENTRA_CLIENT_ID already exists
     if (!scoped && hasUsableLocalEntraClientId(env) && !options.force && !options.rotateSecret && !options.deauthorize
       && options.companySignIn === undefined) {
@@ -488,7 +497,7 @@ Diagnostics:
 
     const client = new PlatformAPIClient(publicApiUrl, tenantId);
 
-    if (options.companySignIn !== undefined && hasUsableLocalEntraClientId(env) && !options.rotateSecret && !options.deauthorize) {
+    if (options.companySignIn !== undefined && hasUsableLocalEntraClientId(env)) {
       await moveSigninPage(root, client, appName, options.companySignIn);
       return;
     }
