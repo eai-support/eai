@@ -26,6 +26,24 @@ export function appSigninFailureGuidance(code: string | undefined): AppSigninFai
     ? APP_SIGNIN_FAILURES[code as keyof typeof APP_SIGNIN_FAILURES] : undefined;
 }
 
+/** Company sign-in refusals (Issues2025#3796): one compiled next step per exact public code. */
+const COMPANY_SIGN_IN_NEXT_STEPS = {
+  COMPANY_SIGN_IN_APPS_DISABLED: "Company sign-in for apps isn't switched on in this environment yet. The app keeps the standard EAI sign-in page; try again once it is on.",
+  APP_SIGNIN_FLOW_MOVE_NOT_ALLOWED_IN_STAGE: "This app's sign-in setup is unfinished or being removed. Finish or resume it, then move the app.",
+  APP_SIGNIN_FLOW_MIGRATION_FAILED: 'The app stays on its previous sign-in page. Retry the same move later.',
+  APP_SIGNIN_FLOW_MIGRATION_INCOMPLETE: 'The app is on no sign-in page at the moment. Retry the same move now.',
+  APP_SIGNIN_FLOW_MIGRATION_UNVERIFIED: 'The move could not be confirmed. Retry the same move to confirm which page the app is on.',
+  APP_SIGNIN_IDENTITY_NOT_FOUND: 'No sign-in registration was found for this app in the selected workspace. Check the workspace, or set sign-in up with `eai provision entra`.',
+  APP_REGISTRATION_OWNERSHIP_UNVERIFIED: "The app's sign-in registration could not be verified. Ask EAI support to check it before retrying.",
+  APP_REGISTRATION_AMBIGUOUS: 'More than one sign-in registration matches this app. Ask EAI support to resolve it before retrying.',
+} as const;
+
+/** The next step for an exact company sign-in refusal code; unknown codes get none. */
+export function companySignInNextStep(code: string | undefined): string | undefined {
+  return code !== undefined && Object.hasOwn(COMPANY_SIGN_IN_NEXT_STEPS, code)
+    ? COMPANY_SIGN_IN_NEXT_STEPS[code as keyof typeof COMPANY_SIGN_IN_NEXT_STEPS] : undefined;
+}
+
 /** Native identity references must already be canonical UUID bytes; never normalize or invent them. */
 export function safeRegistrationReference(value: unknown): string | undefined {
   return typeof value === 'string' && CANONICAL_UUID.test(value) ? value : undefined;
@@ -64,6 +82,7 @@ const ERROR_CODES = new Set([
   'APP_OWNERSHIP_SCOPE_INVALID_APP_KEY', 'APP_OWNERSHIP_SCOPE_INVALID_BODY', 'APP_OWNERSHIP_SCOPE_INVALID_OBJECT_TYPES',
   'APP_OWNERSHIP_SCOPE_OBJECT_TYPE_CONFLICT', 'APP_OWNERSHIP_SCOPE_OBJECT_TYPE_NOT_EXCLUSIVE',
   'APP_OWNERSHIP_STORAGE_ROUTE_INVALID', 'APP_DELETION_TARGET_TENANT_FORBIDDEN',
+  ...Object.keys(COMPANY_SIGN_IN_NEXT_STEPS),
 ]);
 const ROTATION_REASONS = new Set(['concurrency_conflict', 'throttled', 'registration_not_found',
   'provider_rejected', 'provider_unavailable', 'deadline_exceeded', 'outcome_unknown']);

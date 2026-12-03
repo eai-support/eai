@@ -3,7 +3,7 @@
  */
 
 import { Command } from 'commander';
-import { appSigninFailureGuidance, formatSafePlatformFailure, safePlatformDiagnostics, safeRegistrationReference, safeSupportReference, type SafeRotationFailure } from '../lib/platform-diagnostics.js';
+import { appSigninFailureGuidance, companySignInNextStep, formatSafePlatformFailure, safePlatformDiagnostics, safeRegistrationReference, safeSupportReference, type SafeRotationFailure } from '../lib/platform-diagnostics.js';
 import chalk from 'chalk';
 import { chmod, lstat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -140,8 +140,10 @@ async function moveSigninPage(root: string, client: PlatformAPIClient, appKey: s
   try { payload = await response.json(); } catch { payload = undefined; }
   const confirmed = payload && typeof payload === 'object' ? (payload as { companySignIn?: unknown }).companySignIn : undefined;
   if (!response.ok || confirmed !== companySignIn) {
-    out.error(formatSafePlatformFailure('Moving the app to another sign-in page', safePlatformDiagnostics(response.status, payload, response.headers)));
-    out.info('The app stays on its current sign-in page and .env.local is unchanged.');
+    const diagnostics = safePlatformDiagnostics(response.status, payload, response.headers);
+    out.error(formatSafePlatformFailure('Moving the app to another sign-in page', diagnostics));
+    out.info(companySignInNextStep(diagnostics.code) ?? 'The app stays on its current sign-in page.');
+    out.info('.env.local is unchanged.');
     process.exit(1);
   }
   await patchEnvFile(root, { EAI_COMPANY_SIGN_IN_ENABLED: String(companySignIn) });
@@ -242,6 +244,13 @@ function handleProvisionError(err: unknown, diag: DiagnosticsContext): never {
   const ctx = readErrorContext(err);
   const status = ctx.status;
   if (printAppSigninFailure(ctx, diag)) process.exit(1);
+  const companySignInStep = companySignInNextStep(ctx.serverCode);
+  if (companySignInStep) {
+    out.error(`App sign-in setup was refused [${ctx.serverCode}].`);
+    out.info(companySignInStep);
+    printServerDetail(ctx, diag, { includeServerMessage: false, includeServerCode: false });
+    process.exit(1);
+  }
 
   if (status === 404) {
     out.error('Entra provisioning is not available for this workspace or platform instance.');

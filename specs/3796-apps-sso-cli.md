@@ -33,6 +33,7 @@ do with their records (`appUserPermissions`).
 - AC-3. `appUserPermissions` is accepted when absent, empty or a unique subset of the four values, refused otherwise, and published through the app manifest.
 - AC-4. `eai create` forwards `--company-sign-in` to `init`, which records the setting and asks for company sign-in when it provisions sign-in.
 - AC-5. On an app with sign-in, the flag moves it between pages and records the confirmed setting; a refused move, or a move combined with other options, changes nothing and exits non-zero.
+- AC-6. A refused company sign-in request (first-time setup or a move) prints the safe error code and a one-line next step, never upstream text.
 
 ## Out of scope
 

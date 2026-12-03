@@ -1018,6 +1018,41 @@ describe('eai provision entra', () => {
       expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
     });
 
+    test.each([
+      { status: 422, code: 'COMPANY_SIGN_IN_APPS_DISABLED', next: "isn't switched on in this environment yet" },
+      { status: 503, code: 'APP_SIGNIN_FLOW_MIGRATION_INCOMPLETE', next: 'Retry the same move now' },
+    ])('3796-apps-sso-cli:AC-6 a refused move shows $code and its next step', async ({ status, code, next }) => {
+      await setupExistingApp();
+      mockMove(status, { error: code, message: 'PRIVATE upstream text' });
+      vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' })).rejects.toThrow('process.exit called');
+
+      const output = joinedConsoleOutput(error, log);
+      expect(output).toContain(`[${code}]`);
+      expect(output).toContain(next);
+      expect(output).not.toContain('PRIVATE');
+    });
+
+    test('3796-apps-sso-cli:AC-6 a refused first-time company sign-in shows the code and its next step', { timeout: 10000 }, async () => {
+      mockServer.server.use(
+        http.post(`${API_BASE}/v4/platform/provisioning/entra-apps`, () => HttpResponse.json(
+          { detail: { error: 'COMPANY_SIGN_IN_APPS_DISABLED', message: 'PRIVATE upstream text' } }, { status: 422 })),
+      );
+      vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' })).rejects.toThrow('process.exit called');
+
+      const output = joinedConsoleOutput(error, log);
+      expect(output).toContain('COMPANY_SIGN_IN_APPS_DISABLED');
+      expect(output).toContain("isn't switched on in this environment yet");
+      expect(output).not.toContain('PRIVATE');
+    });
+
     test('3796-apps-sso-cli:AC-5 a refused move leaves the app and .env.local unchanged', async () => {
       await setupExistingApp();
       const before = await readFile(join(env.dir, '.env.local'), 'utf-8');
