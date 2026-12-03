@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { entraScopeEnvPatch, findProjectRoot, loadEnvFile, patchEnvFile } from '../lib/config.js';
 import { resolveActiveTenantContext, resolvePublicApiUrl } from '../lib/tenant-context.js';
 import {
+  describeSigninPage,
   PlatformAPIClient,
   PlatformAPIRequestError,
   type LocalSigninBinding,
@@ -371,10 +372,12 @@ provisionCommand
     (val: string, prev: string[]) => prev.concat(val),
     [] as string[],
   )
+  .option('--company-sign-in', 'Put the app on the company sign-in page, so people sign in with their organisation\'s Microsoft account', false)
   .option('--debug', 'Print product-safe diagnostic status and request identifiers on failure', false)
   .addHelpText('after', `
 Examples:
   $ eai provision entra
+  $ eai provision entra --company-sign-in
   $ eai provision entra --force
   $ eai provision entra --rotate-secret
   $ eai provision entra --deauthorize --force
@@ -387,6 +390,8 @@ What happens:
   - If the registration already exists, confirms ENTRA_CLIENT_ID without rotating the secret
   - With --rotate-secret, rotates the existing app registration secret through the platform API
   - With --deauthorize --force, removes tenant authorization, deletes the app registration, and removes local ENTRA_CLIENT_ID/SECRET
+  - With --company-sign-in (or EAI_COMPANY_SIGN_IN_ENABLED=true in .env.local), asks for the company sign-in page,
+    records EAI_COMPANY_SIGN_IN_ENABLED=true and prints which sign-in page the platform put the app on
   - With --redirect-uri, registers the given deployed callback(s) in addition to the local one (the platform merges them with any already registered)
   - With --company-tenant and --app-key, verifies this project's exact enrollment and runtime access before idempotent sign-in setup; existing secrets are preserved
   - Existing enrolled projects retain their current app scope even when those flags are omitted
@@ -555,6 +560,8 @@ Diagnostics:
     const extraRedirectUris = (options.redirectUri as string[] | undefined) ?? [];
     const redirectUris = [localCallback, ...extraRedirectUris.filter((u) => u !== localCallback)];
     const existingClientId = normalizeLocalEntraSetting(env.ENTRA_CLIENT_ID);
+    // A recorded choice keeps the app on its page when provisioning is re-run without the flag.
+    const companySignIn = Boolean(options.companySignIn) || env.EAI_COMPANY_SIGN_IN_ENABLED === 'true';
 
     try {
       result = await client.provisionEntraApp({
@@ -564,6 +571,7 @@ Diagnostics:
         existingClientId: existingClientId ?? undefined,
         requireAppBinding: Boolean(localSigninBinding),
         ...(localSigninBinding ? { localSigninBinding } : {}),
+        companySignIn,
         // The platform route is intentionally idempotent: it creates on first run and
         // returns the existing app ID on later runs without attempting secret rotation.
         idempotent: true,
@@ -596,7 +604,12 @@ Diagnostics:
     // requiring manual portal clicks. Older PublicAPI versions return empty
     // arrays; in that case we leave the keys untouched rather than writing
     // empty strings.
+    const signinPage = describeSigninPage(companySignIn, result);
+    if (signinPage.warn) out.warn(signinPage.text);
+    else out.info(signinPage.text);
+
     const optionalEnv = entraScopeEnvPatch(result.scopes);
+    if (companySignIn) optionalEnv.EAI_COMPANY_SIGN_IN_ENABLED = 'true';
     optionalEnv.ENTRA_REDIRECT_URIS = redirectUris.join(' ');
     optionalEnv.AUTH_URL = authRuntime.authUrl;
     optionalEnv.NEXTAUTH_URL = authRuntime.siteUrl;

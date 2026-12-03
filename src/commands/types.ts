@@ -552,6 +552,17 @@ export function validateObjectTypeStorageMetadata(
   return issues;
 }
 
+const APP_USER_PERMISSIONS = ["create", "update_own", "update_any", "delete_own"];
+
+/** App users get only the declared, unique permissions; absent means read only. */
+export function validateObjectTypeAppUserPermissions(type: ObjectTypeDefinition): string[] {
+  const value: unknown = type.appUserPermissions;
+  if (value === undefined) return [];
+  return Array.isArray(value) && value.every((item) => APP_USER_PERMISSIONS.includes(item)) && new Set(value).size === value.length
+    ? []
+    : [`appUserPermissions must list unique values from: ${APP_USER_PERMISSIONS.join(", ")}`];
+}
+
 export function validateObjectTypeAppOwnedStorageMetadata(
   type: ObjectTypeDefinition,
   tenantKey: string,
@@ -2282,16 +2293,17 @@ Examples:
     }
 
     const storageIssues = Object.entries(objectTypes).flatMap(([tenantKey, types]) =>
-      types.flatMap(type => validateObjectTypeStorageMetadata(type).map(issue => ({ tenantKey, typeName: type.name, issue }))),
+      types.flatMap(type => [...validateObjectTypeAppUserPermissions(type), ...validateObjectTypeStorageMetadata(type)]
+        .map(issue => ({ tenantKey, typeName: type.name, issue }))),
     );
     if (storageIssues.length > 0) {
       if (options.format === "json") {
         out.json({
-          error: "Object Type storage metadata validation failed",
+          error: "Object Type metadata validation failed",
           issues: storageIssues,
         });
       } else {
-        out.error("Object Type storage metadata validation failed");
+        out.error("Object Type metadata validation failed");
         for (const issue of storageIssues) {
           out.error(`  [${issue.tenantKey}/${issue.typeName}] ${issue.issue}`);
         }
@@ -2912,6 +2924,7 @@ Examples:
         }
 
         issues.push(...validateObjectTypeDefaultValues(type));
+        issues.push(...validateObjectTypeAppUserPermissions(type));
         issues.push(...validateObjectTypeStorageMetadata(type));
         issues.push(
           ...validateObjectTypeAppOwnedStorageMetadata(

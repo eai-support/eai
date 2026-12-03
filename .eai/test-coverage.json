@@ -597,6 +597,35 @@
             "backend"
           ],
           "required_deployed_contracts": []
+        },
+        {
+          "id": "3796-apps-sso-cli",
+          "description": "Company sign-in for apps: --company-sign-in on eai provision entra and eai create/init sends companySignIn, records EAI_COMPANY_SIGN_IN_ENABLED=true and reports the sign-in page the platform confirms. The runtime contract accepts environment.optional, EAI_TENANT_MODE (fixed|group; group makes NEXT_PUBLIC_EAI_TENANT_ID optional) and EAI_COMPANY_SIGN_IN_ENABLED. Object Types accept unique appUserPermissions (create, update_own, update_any, delete_own) and publish them through the app manifest.",
+          "owned_paths": [
+            "src/commands/provision.ts",
+            "src/commands/init.ts",
+            "src/commands/types.ts",
+            "src/commands/deploy.ts",
+            "src/commands/runtime.ts",
+            "src/lib/api.ts",
+            "src/lib/config.ts",
+            "src/lib/runtime-contract.ts",
+            "specs/3796-apps-sso-cli.md"
+          ],
+          "required_repo_tests": [
+            "tests/integration/provision.test.ts",
+            "tests/integration/create.test.ts",
+            "tests/integration/init.test.ts",
+            "tests/integration/runtime-contract.test.ts",
+            "tests/integration/types.test.ts"
+          ],
+          "required_ci_checks": [
+            "ci/eai-cli-tests"
+          ],
+          "required_cross_service_surfaces": [
+            "backend"
+          ],
+          "required_deployed_contracts": []
         }
       ]
     }

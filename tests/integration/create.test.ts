@@ -49,6 +49,13 @@ describe("eai create onboarding helpers", () => {
     ).toContainEqual("--template-version");
   });
 
+  test("3796-apps-sso-cli:AC-4 forwards --company-sign-in to init", () => {
+    expect(buildForwardedInitArgs("my-app", { ...baseOptions, skipPrompts: true, companySignIn: true }))
+      .toContain("--company-sign-in");
+    expect(buildForwardedInitArgs("my-app", { ...baseOptions, skipPrompts: true }))
+      .not.toContain("--company-sign-in");
+  });
+
   test("converts plain-language names to CLI-safe project names", () => {
     expect(toKebabCase("Supplier Onboarding Portal")).toBe(
       "supplier-onboarding-portal",

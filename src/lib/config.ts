@@ -129,7 +129,11 @@ export interface ObjectTypeDefinition {
   storageBinding?: StorageBindingDefinition;
   provisioningHints?: Record<string, unknown>;
   status: "draft" | "published" | "deprecated";
+  /** What App users (tenant-viewer) may do with this type's records; absent means read only. */
+  appUserPermissions?: AppUserPermission[];
 }
+
+export type AppUserPermission = "create" | "update_own" | "update_any" | "delete_own";
 
 /**
  * Resolve relationship model names through the exact slug declared in the

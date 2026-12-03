@@ -446,6 +446,49 @@ describe("eai init", () => {
     }
   });
 
+  test("3796-apps-sso-cli:AC-4 --company-sign-in records the app setting and asks for the company sign-in page", async () => {
+    workingDirectoryIs(ctx, env.dir);
+    const savedOptions = { ...initCommand.opts() };
+    const consoleCapture = captureConsole();
+    const promptSpy = vi.spyOn(inquirer, "prompt")
+      .mockResolvedValueOnce({ name: "sso-app", displayName: "SSO App", description: "SSO fixture" })
+      .mockResolvedValueOnce({ useCurrentDirectory: false })
+      .mockResolvedValueOnce({ mode: "default" })
+      .mockResolvedValueOnce({ appTenantScope: "current" })
+      .mockResolvedValueOnce({ includeChat: false })
+      .mockResolvedValueOnce({ includeDocs: false })
+      .mockResolvedValueOnce({ authProvider: "ciam" })
+      .mockResolvedValueOnce({ provision: true });
+    const tenantSpy = vi.spyOn(tenantContext, "resolveActiveTenantContext").mockResolvedValue({
+      publicApiUrl: TEST_PUBLIC_API_URL,
+      tokens: { accessToken: "test-access", expiresAt: Date.now() + 60_000, tenantId: "ciam-guid", tenantName: "profile-test", clientId: "test-cli" },
+      activeTenant: { id: "sso-tenant", displayName: "SSO Tenant", slug: "sso-tenant", domain: "sso.test", isActive: true, roles: ["tenant-admin"] },
+      memberships: [],
+    });
+    const authSpy = vi.spyOn(auth, "isAuthenticated").mockResolvedValue(true);
+    const tokenSpy = vi.spyOn(auth, "loadTokens").mockResolvedValue({ accessToken: "test-access", expiresAt: Date.now() + 60_000,
+      tenantId: "ciam-guid", tenantName: "profile-test", clientId: "test-cli" });
+    const capabilitySpy = vi.spyOn(PlatformAPIClient.prototype, "evaluateCapability").mockResolvedValue(allowedCapability());
+    const tenantGetSpy = vi.spyOn(PlatformAPIClient.prototype, "getTenant").mockResolvedValue(new Response(JSON.stringify({ id: "sso-tenant", ultimateParentId: "sso-tenant" })));
+    const createSpy = vi.spyOn(PlatformAPIClient.prototype, "createTenantApp").mockResolvedValue(new Response(JSON.stringify({ childTenant: null }), { status: 201 }));
+    const provisionSpy = vi.spyOn(PlatformAPIClient.prototype, "provisionEntraApp").mockResolvedValue({
+      clientId: "test-app-client", clientSecret: "test-new-secret", appName: "sso-app", tenantId: "sso-tenant", existing: false,
+      scopes: [], redirectUris: [], environment: "dev", tenantAuthorization: { added: true, alreadyAuthorized: false, warning: null },
+      signinCompleteness: null, companySignIn: true,
+    });
+    try {
+      await initCommand.parseAsync(["sso-app", "--from", templateRepo, "--trust-template-scripts", "--no-install", "--no-splash",
+        "--tool", "claude", "--company-sign-in"], { from: "user" });
+      expect(provisionSpy).toHaveBeenCalledWith(expect.objectContaining({ tenantId: "sso-tenant", appName: "sso-app", companySignIn: true }));
+      const local = parseDotenv(await readFile(join(env.dir, "sso-app", ".env.local"), "utf8"));
+      expect(local.EAI_COMPANY_SIGN_IN_ENABLED).toBe("true");
+    } finally {
+      for (const key of Object.keys(initCommand.opts())) initCommand.setOptionValue(key, savedOptions[key]);
+      consoleCapture.restore();
+      for (const spy of [promptSpy, tenantSpy, authSpy, tokenSpy, capabilitySpy, tenantGetSpy, createSpy, provisionSpy]) spy.mockRestore();
+    }
+  });
+
   test("uses the platform npm launcher for init", () => {
     expect(getNpmExecutable("win32")).toBe("npm.cmd");
     expect(getNpmExecutable("darwin")).toBe("npm");

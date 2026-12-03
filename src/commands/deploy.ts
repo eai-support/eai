@@ -238,6 +238,7 @@ interface DeployEnvPlan {
   provider: DeployProvider;
   contract: string;
   requiredEnv: string[];
+  optionalEnv: string[];
   requiredSecrets: string[];
   optionalSecrets: string[];
   notes: string[];
@@ -299,6 +300,7 @@ function buildDeployEnvPlan(provider: DeployProvider, contractPath: string, vali
     provider,
     contract: contractPath,
     requiredEnv: validation.summary.requiredEnv,
+    optionalEnv: validation.summary.optionalEnv,
     requiredSecrets: validation.summary.requiredSecrets,
     optionalSecrets: validation.summary.optionalSecrets,
     notes: providerNotes(provider),
@@ -331,6 +333,7 @@ Examples:
         provider: plan.provider,
         contract: plan.contract,
         requiredEnv: plan.requiredEnv,
+        optionalEnv: plan.optionalEnv,
         requiredProtectedEnvNames: plan.requiredSecrets,
         optionalProtectedEnvNames: plan.optionalSecrets,
         notes: plan.notes,
@@ -351,6 +354,14 @@ Examples:
     out.heading('Required Environment Variables');
     for (const name of plan.requiredEnv) {
       out.info(name);
+    }
+
+    if (plan.optionalEnv.length > 0) {
+      out.blank();
+      out.heading('Optional Environment Variables');
+      for (const name of plan.optionalEnv) {
+        out.info(name);
+      }
     }
 
     out.blank();

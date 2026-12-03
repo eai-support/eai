@@ -939,6 +939,65 @@ describe('eai provision entra', () => {
     );
   });
 
+  describe('company sign-in (3796-apps-sso-cli:AC-1)', () => {
+    function mockProvision(response: Record<string, unknown>): { body?: Record<string, unknown> } {
+      const seen: { body?: Record<string, unknown> } = {};
+      mockServer.server.use(
+        http.post(`${API_BASE}/v4/platform/provisioning/entra-apps`, async ({ request }) => {
+          seen.body = await request.json() as Record<string, unknown>;
+          return HttpResponse.json({ client_id: 'cid-1', client_secret: '<fixture-client-secret>', existing: false,
+            ...TENANT_AUTH_ADDED, ...response });
+        }),
+      );
+      return seen;
+    }
+
+    test('3796-apps-sso-cli:AC-1 --company-sign-in asks for the company sign-in page and records the app setting', { timeout: 10000 }, async () => {
+      const seen = mockProvision({ companySignIn: true });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' });
+
+      expect(seen.body).toMatchObject({ app_name: 'my-app', companySignIn: true });
+      expect(parseDotenv(await readFile(join(env.dir, '.env.local'), 'utf-8')).EAI_COMPANY_SIGN_IN_ENABLED).toBe('true');
+      expect(joinedConsoleOutput(log)).toContain('Sign-in page: company sign-in');
+    });
+
+    test('3796-apps-sso-cli:AC-1 a recorded company sign-in setting keeps the app on that page when re-run', { timeout: 10000 }, async () => {
+      await writeFile(join(env.dir, '.env.local'),
+        `BASE_URL_PUBLIC_API=${API_BASE}\nNEXT_PUBLIC_APP_NAME=my-app\nEAI_COMPANY_SIGN_IN_ENABLED=true\n`);
+      const seen = mockProvision({ companySignIn: true });
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync(['entra'], { from: 'user' });
+
+      expect(seen.body).toMatchObject({ companySignIn: true });
+    });
+
+    test('3796-apps-sso-cli:AC-1 an unconfirmed request says the app may still be on the standard page', { timeout: 10000 }, async () => {
+      mockProvision({});
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' });
+
+      const output = joinedConsoleOutput(log, warn);
+      expect(output).toContain('did not confirm company sign-in');
+      expect(output).not.toContain('Sign-in page: company sign-in');
+    });
+
+    test('3796-apps-sso-cli:AC-1 without the flag the request is unchanged and the standard page is reported', { timeout: 10000 }, async () => {
+      const seen = mockProvision({});
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync(['entra'], { from: 'user' });
+
+      expect(seen.body).not.toHaveProperty('companySignIn');
+      expect(parseDotenv(await readFile(join(env.dir, '.env.local'), 'utf-8'))).not.toHaveProperty('EAI_COMPANY_SIGN_IN_ENABLED');
+      expect(joinedConsoleOutput(log)).toContain('Sign-in page: standard EAI sign-in');
+    });
+  });
+
   test('HP001 provision entra basePath projects register and persist matching Auth.js URLs', { timeout: 10000 }, async () => {
     await writeFile(
       join(env.dir, '.env.local'),
