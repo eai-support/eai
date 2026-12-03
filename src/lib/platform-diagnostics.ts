@@ -28,7 +28,7 @@ export function appSigninFailureGuidance(code: string | undefined): AppSigninFai
 
 /** Company sign-in refusals (Issues2025#3796): one compiled next step per exact public code. */
 const COMPANY_SIGN_IN_NEXT_STEPS = {
-  COMPANY_SIGN_IN_APPS_DISABLED: "Company sign-in for apps isn't switched on in this environment yet. The app keeps the standard EAI sign-in page; try again once it is on.",
+  COMPANY_SIGN_IN_APPS_DISABLED: "Company sign-in for apps isn't switched on in this environment yet, so nothing was created or changed. To set the app up on the standard EAI sign-in page now, run `eai provision entra --no-company-sign-in`; otherwise try again once company sign-in is on.",
   APP_SIGNIN_FLOW_MOVE_NOT_ALLOWED_IN_STAGE: "This app's sign-in setup is unfinished or being removed. Finish or resume it, then move the app.",
   APP_SIGNIN_FLOW_MIGRATION_FAILED: 'The app stays on its previous sign-in page. Retry the same move later.',
   APP_SIGNIN_FLOW_MIGRATION_INCOMPLETE: 'The app is on no sign-in page at the moment. Retry the same move now.',

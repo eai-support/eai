@@ -1049,8 +1049,30 @@ describe('eai provision entra', () => {
 
       const output = joinedConsoleOutput(error, log);
       expect(output).toContain('COMPANY_SIGN_IN_APPS_DISABLED');
-      expect(output).toContain("isn't switched on in this environment yet");
+      expect(output).toContain("isn't switched on in this environment yet, so nothing was created or changed");
+      expect(output).toContain('eai provision entra --no-company-sign-in');
+      expect(output).not.toContain('keeps the standard');
       expect(output).not.toContain('PRIVATE');
+    });
+
+    test.each([
+      { name: 'an unrecognised 5xx answer', respond: () => HttpResponse.json({ error: 'DOWNSTREAM_TIMEOUT' }, { status: 504 }) },
+      { name: 'no answer', respond: () => HttpResponse.error() },
+    ])('3796-apps-sso-cli:AC-6 after $name the move outcome is reported as unknown', async ({ respond }) => {
+      await setupExistingApp();
+      const before = await readFile(join(env.dir, '.env.local'), 'utf-8');
+      mockServer.server.use(http.post(`${API_BASE}/v4/platform/tenants/test-tenant-id/apps/my-app/signin-flow`, respond));
+      vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' })).rejects.toThrow('process.exit called');
+
+      const output = joinedConsoleOutput(error, log);
+      expect(output).toContain('The outcome is unknown');
+      expect(output).toContain('Run the same command again');
+      expect(output).not.toContain('stays on its current sign-in page');
+      expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
     });
 
     test('3796-apps-sso-cli:AC-5 a refused move leaves the app and .env.local unchanged', async () => {

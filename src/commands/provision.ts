@@ -135,14 +135,25 @@ function hasUsableLocalEntraSecret(env: Record<string, string>): boolean {
 
 /** Move an app that already has sign-in between pages; the setting is recorded only when the platform confirms. */
 async function moveSigninPage(root: string, client: PlatformAPIClient, appKey: string, companySignIn: boolean): Promise<void> {
-  const response = await client.moveAppSigninFlow(appKey, companySignIn);
+  const unknownOutcome = 'The outcome is unknown: the app may already be on the other page. Run the same command again; it confirms which page the app is on before recording anything.';
+  let response: Response;
+  try {
+    response = await client.moveAppSigninFlow(appKey, companySignIn);
+  } catch {
+    out.error('Moving the app to another sign-in page failed: the platform did not answer.');
+    out.info(unknownOutcome);
+    out.info('.env.local is unchanged.');
+    process.exit(1);
+  }
   let payload: unknown;
   try { payload = await response.json(); } catch { payload = undefined; }
   const confirmed = payload && typeof payload === 'object' ? (payload as { companySignIn?: unknown }).companySignIn : undefined;
   if (!response.ok || confirmed !== companySignIn) {
     const diagnostics = safePlatformDiagnostics(response.status, payload, response.headers);
     out.error(formatSafePlatformFailure('Moving the app to another sign-in page', diagnostics));
-    out.info(companySignInNextStep(diagnostics.code) ?? 'The app stays on its current sign-in page.');
+    // Only a refusal (4xx) proves nothing moved; a server error or an unconfirmed answer may come after the move.
+    const refused = response.status >= 400 && response.status < 500;
+    out.info(companySignInNextStep(diagnostics.code) ?? (refused ? 'The app stays on its current sign-in page.' : unknownOutcome));
     out.info('.env.local is unchanged.');
     process.exit(1);
   }
