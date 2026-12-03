@@ -961,6 +961,70 @@ describe('eai provision entra', () => {
       expect(seen.body).toMatchObject({ app_name: 'my-app', companySignIn: true });
       expect(parseDotenv(await readFile(join(env.dir, '.env.local'), 'utf-8')).EAI_COMPANY_SIGN_IN_ENABLED).toBe('true');
       expect(joinedConsoleOutput(log)).toContain('Sign-in page: company sign-in');
+      expect(joinedConsoleOutput(log)).toContain('gh variable set EAI_COMPANY_SIGN_IN_ENABLED --body true');
+    });
+
+    function mockMove(status: number, body: Record<string, unknown>): { bodies: unknown[]; provisioned: number } {
+      const seen = { bodies: [] as unknown[], provisioned: 0 };
+      mockServer.server.use(
+        http.post(`${API_BASE}/v4/platform/tenants/test-tenant-id/apps/my-app/signin-flow`, async ({ request }) => {
+          seen.bodies.push(await request.json());
+          return HttpResponse.json(body, { status });
+        }),
+        http.post(`${API_BASE}/v4/platform/provisioning/entra-apps`, () => { seen.provisioned++; return HttpResponse.json({}); }),
+      );
+      return seen;
+    }
+
+    async function setupExistingApp(extra = ''): Promise<void> {
+      await writeFile(join(env.dir, '.env.local'),
+        `BASE_URL_PUBLIC_API=${API_BASE}\nNEXT_PUBLIC_APP_NAME=my-app\nENTRA_CLIENT_ID=cid-1\n${extra}`);
+    }
+
+    test.each([true, false])('3796-apps-sso-cli:AC-5 an app with sign-in moves to companySignIn=%s and records it only when confirmed', async (companySignIn) => {
+      await setupExistingApp(companySignIn ? '' : 'EAI_COMPANY_SIGN_IN_ENABLED=true\n');
+      const seen = mockMove(200, { tenantId: 'test-tenant-id', appKey: 'my-app', companySignIn, applications: [] });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync(['entra', companySignIn ? '--company-sign-in' : '--no-company-sign-in'], { from: 'user' });
+
+      expect(seen.bodies).toEqual([{ companySignIn }]);
+      expect(seen.provisioned).toBe(0);
+      expect(parseDotenv(await readFile(join(env.dir, '.env.local'), 'utf-8')).EAI_COMPANY_SIGN_IN_ENABLED).toBe(String(companySignIn));
+      expect(joinedConsoleOutput(log)).toContain(companySignIn ? 'Sign-in page: company sign-in' : 'Sign-in page: standard EAI sign-in');
+      expect(joinedConsoleOutput(log)).toContain(`gh variable set EAI_COMPANY_SIGN_IN_ENABLED --body ${companySignIn}`);
+    });
+
+    test('3796-apps-sso-cli:AC-5 a refused move leaves the app and .env.local unchanged', async () => {
+      await setupExistingApp();
+      const before = await readFile(join(env.dir, '.env.local'), 'utf-8');
+      mockMove(409, { error: 'APP_REGISTRATION_OWNERSHIP_UNVERIFIED' });
+      vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' })).rejects.toThrow('process.exit called');
+
+      expect(joinedConsoleOutput(error)).toContain('HTTP 409');
+      expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
+    });
+
+    test('3796-apps-sso-cli:AC-1 the scoped sign-in path sends companySignIn with its binding and records the setting', async () => {
+      await setupScopedProject(); mockScopedAccess();
+      let provisionBody: unknown;
+      mockServer.server.use(
+        http.post(`${API_BASE}/v4/platform/provisioning/entra-apps`, async ({ request }) => {
+          provisionBody = await request.json();
+          return HttpResponse.json(nativeProvisionResponse({ existing: false, companySignIn: true }));
+        }),
+        http.post(`${API_BASE}/v4/platform/provisioning/entra-apps/app-client/rotate-secret`, () => HttpResponse.json(nativeCredentialResponse())),
+      );
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync([...scopedArgs, '--create-local-secret', '--company-sign-in'], { from: 'user' });
+
+      expect(provisionBody).toMatchObject({ app_name: 'my-app', localSigninBinding, require_app_binding: true, companySignIn: true });
+      expect(parseDotenv(await readFile(join(env.dir, '.env.local'), 'utf-8')).EAI_COMPANY_SIGN_IN_ENABLED).toBe('true');
     });
 
     test('3796-apps-sso-cli:AC-1 a recorded company sign-in setting keeps the app on that page when re-run', { timeout: 10000 }, async () => {

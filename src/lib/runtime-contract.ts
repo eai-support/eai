@@ -439,8 +439,8 @@ export async function validateRuntimeContract(projectRoot?: string): Promise<Run
     findings.push({
       code: 'runtime_company_sign_in_invalid',
       severity: 'error',
-      message: 'EAI_COMPANY_SIGN_IN_ENABLED must be true or left unset.',
-      fix: 'Set EAI_COMPANY_SIGN_IN_ENABLED=true to show company sign-in; any other value leaves it off.',
+      message: 'EAI_COMPANY_SIGN_IN_ENABLED must be true, false or unset.',
+      fix: 'Set EAI_COMPANY_SIGN_IN_ENABLED=true to show company sign-in, or false or unset to leave it off.',
     });
   }
   // Group mode picks the workspace per signed-in user, so the fixed workspace ID becomes optional.

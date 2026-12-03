@@ -56,6 +56,7 @@ import {
   parseApiError,
   readManagedPublicResponseText,
   describeSigninPage,
+  hostedSigninSettingHint,
   PlatformAPIClient,
   type CapabilityDecision,
   type ParsedApiError,
@@ -1042,6 +1043,7 @@ Use --no-gofer only when you need a bare app scaffold.
         `Run ${chalk.cyan("eai provision entra")} inside the project to set up Entra authentication.`,
       );
     }
+    if (options.companySignIn) out.nestedDim(hostedSigninSettingHint(true));
     out.nestedDim(`Template: ${templatePlan.displaySource}`);
     if (aiTool) {
       out.nestedInfo(`AI tool: ${CREATE_AI_TOOL_LABELS[aiTool]}. Run \`eai start\` in the project to open your AI workspace.`);

@@ -669,8 +669,13 @@ export interface ProvisionEntraAppResult {
 /** Which sign-in page the app is on, from the platform's answer, never from the request alone. */
 export function describeSigninPage(requested: boolean, result: Pick<ProvisionEntraAppResult, 'companySignIn'>): { warn: boolean; text: string } {
   if (result.companySignIn === true) return { warn: false, text: 'Sign-in page: company sign-in (people use their organisation\'s Microsoft sign-in)' };
-  if (requested) return { warn: true, text: 'The platform did not confirm company sign-in, so the app may still use the standard EAI sign-in page. Retry later with `eai provision entra --company-sign-in --force`.' };
+  if (requested) return { warn: true, text: 'The platform did not confirm company sign-in, so the app may still use the standard EAI sign-in page. Retry with `eai provision entra --company-sign-in`.' };
   return { warn: false, text: 'Sign-in page: standard EAI sign-in' };
+}
+
+/** Hosted deployments read the setting from the app repository's GitHub variables, which the CLI does not write. */
+export function hostedSigninSettingHint(companySignIn: boolean): string {
+  return `Hosted deployments read this from the app repository's GitHub variables; set it there too: gh variable set EAI_COMPANY_SIGN_IN_ENABLED --body ${companySignIn} --repo <owner>/<repo>`;
 }
 
 const CREDENTIAL_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -2810,6 +2815,15 @@ export class PlatformAPIClient {
       ...(typeof (data.companySignIn ?? data.company_sign_in) === 'boolean'
         ? { companySignIn: (data.companySignIn ?? data.company_sign_in) as boolean } : {}),
     };
+  }
+
+  /** Move an app that already has sign-in to the company sign-in page or back (tenant admin of this workspace). */
+  async moveAppSigninFlow(appKey: string, companySignIn: boolean): Promise<Response> {
+    return this.publicRequest(
+      `${PUBLIC_PLATFORM_PATH}/tenants/${encodeURIComponent(this.tenantId)}/apps/${encodeURIComponent(appKey)}/signin-flow`,
+      'POST',
+      { companySignIn },
+    );
   }
 
   async rotateEntraAppSecret(request: {

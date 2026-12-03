@@ -783,6 +783,7 @@ const OPTION_DECISIONS = {
     '--client-id': 'Cleanup can target the smoke-created client id read back from .env.local.',
     '--keep-registration': 'Support/diagnostic mode; smoke deletes registrations so app cleanup is complete.',
     '--company-sign-in': 'Company sign-in page choice is covered by provision integration tests; the optional live lane keeps the standard page so it needs no customer directory.',
+    '--no-company-sign-in': 'Moving an app back to the standard page is covered by provision integration tests; the optional live lane never moves its app.',
   },
   'eai provision resourceapi-refresh': {
     '--no-verify': 'Negative verification bypass; not used because smoke should verify the storage status.',
