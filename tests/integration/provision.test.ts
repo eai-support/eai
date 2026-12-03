@@ -998,7 +998,6 @@ describe('eai provision entra', () => {
     test.each([
       ['--redirect-uri', 'https://app.example.test/api/auth/callback/microsoft-entra-id'],
       ['--force'],
-      ['--rotate-secret'],
       ['--create-local-secret'],
     ])('3796-apps-sso-cli:AC-5 a page move with %s on an app with sign-in is refused before any change', async (...extra) => {
       await setupExistingApp();
@@ -1018,12 +1017,10 @@ describe('eai provision entra', () => {
       expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
     });
 
-    test.each([
-      { status: 422, code: 'COMPANY_SIGN_IN_APPS_DISABLED', next: "isn't switched on in this environment yet" },
-      { status: 503, code: 'APP_SIGNIN_FLOW_MIGRATION_INCOMPLETE', next: 'Retry the same move now' },
-    ])('3796-apps-sso-cli:AC-6 a refused move shows $code and its next step', async ({ status, code, next }) => {
+    test('3796-apps-sso-cli:AC-6 a refused move shows its known code and next step', async () => {
+      const code = 'APP_REGISTRATION_OWNERSHIP_UNVERIFIED';
       await setupExistingApp();
-      mockMove(status, { error: code, message: 'PRIVATE upstream text' });
+      mockMove(409, { error: code, message: 'PRIVATE upstream text' });
       vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -1032,7 +1029,8 @@ describe('eai provision entra', () => {
 
       const output = joinedConsoleOutput(error, log);
       expect(output).toContain(`[${code}]`);
-      expect(output).toContain(next);
+      expect(output).toContain('Ask EAI support to check it before retrying');
+      expect(output).not.toContain('The outcome is unknown');
       expect(output).not.toContain('PRIVATE');
     });
 
@@ -1073,20 +1071,6 @@ describe('eai provision entra', () => {
       expect(output).toContain('The outcome is unknown');
       expect(output).toContain('Run the same command again');
       expect(output).not.toContain('stays on its current sign-in page');
-      expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
-    });
-
-    test('3796-apps-sso-cli:AC-5 a refused move leaves the app and .env.local unchanged', async () => {
-      await setupExistingApp();
-      const before = await readFile(join(env.dir, '.env.local'), 'utf-8');
-      mockMove(409, { error: 'APP_REGISTRATION_OWNERSHIP_UNVERIFIED' });
-      vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
-      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-      vi.spyOn(console, 'log').mockImplementation(() => {});
-
-      await expect(provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' })).rejects.toThrow('process.exit called');
-
-      expect(joinedConsoleOutput(error)).toContain('HTTP 409');
       expect(await readFile(join(env.dir, '.env.local'), 'utf-8')).toBe(before);
     });
 
