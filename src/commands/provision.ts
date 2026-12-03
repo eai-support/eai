@@ -151,8 +151,9 @@ async function moveSigninPage(root: string, client: PlatformAPIClient, appKey: s
   if (!response.ok || confirmed !== companySignIn) {
     const diagnostics = safePlatformDiagnostics(response.status, payload, response.headers);
     out.error(formatSafePlatformFailure('Moving the app to another sign-in page', diagnostics));
-    // Only a refusal (4xx) proves nothing moved; a server error or an unconfirmed answer may come after the move.
-    const refused = response.status >= 400 && response.status < 500;
+    // Only a refusal (4xx) proves nothing moved. A server error, an unconfirmed answer or an unrecognised 409
+    // (the journal write after the move can conflict) may come after the move.
+    const refused = response.status >= 400 && response.status < 500 && response.status !== 409;
     out.info(companySignInNextStep(diagnostics.code) ?? (refused ? 'The app stays on its current sign-in page.' : unknownOutcome));
     out.info('.env.local is unchanged.');
     process.exit(1);

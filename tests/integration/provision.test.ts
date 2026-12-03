@@ -1057,6 +1057,7 @@ describe('eai provision entra', () => {
 
     test.each([
       { name: 'an unrecognised 5xx answer', respond: () => HttpResponse.json({ error: 'DOWNSTREAM_TIMEOUT' }, { status: 504 }) },
+      { name: 'an unrecognised 409 answer', respond: () => HttpResponse.json({ error: 'APP_IDENTITY_REGISTRATION_CONCURRENT_CHANGE' }, { status: 409 }) },
       { name: 'no answer', respond: () => HttpResponse.error() },
     ])('3796-apps-sso-cli:AC-6 after $name the move outcome is reported as unknown', async ({ respond }) => {
       await setupExistingApp();
