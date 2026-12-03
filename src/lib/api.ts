@@ -8,6 +8,7 @@
 
 import { getAccessToken } from './auth.js';
 import { recordQaTransportResponse } from './cli-qa-transport.js';
+import { explainCreditsExhausted } from './credits-exhausted.js';
 import {
   isManagedDeploymentIdentifier,
   isManagedScopeIdentifier,
@@ -1307,6 +1308,7 @@ export class PlatformAPIClient {
       && !publicResponseRequests.has(response);
     publicResponseRequests.set(response, observed ? observation : null);
     recordQaTransportResponse(observation, String(options.method || 'GET').toUpperCase(), dispatchedUrl.pathname, observed);
+    await explainCreditsExhausted(response);
     return response;
   }
 

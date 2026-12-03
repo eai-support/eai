@@ -3108,6 +3108,7 @@ are explicitly listed, and stop when a stop condition matches.
 | `E266` | `app_registration_cleanup_ownership_required` | The app registration was retained because exact cleanup ownership is required. |
 | `E257` | `no_subscription` | The workspace has no active subscription for this billing action. |
 | `E258` | `workspace_plan_billing_unavailable` | Workspace billing could not be verified, so the plan was not changed. |
+| `E259` | `credits_exhausted` | This workspace has run out of credits. |
 | `E290` | `app_ownership_manifest_not_found` | No app ownership record was found for this app in the selected workspace. |
 | `E291` | `app_deletion_target_tenant_forbidden` | You do not have workspace admin access to the workspace targeted for app deletion. |
 | `E292` | `app_ownership_manifest_unresolved` | The platform cannot prove a single, complete ownership manifest for this app. |
@@ -4177,6 +4178,38 @@ None.
 - CLI version
 - active workspace slug
 - plan action attempted
+
+## E259: This workspace has run out of credits.
+
+| Field | Value |
+| --- | --- |
+| Reason | `credits_exhausted` |
+| Category | `capability` |
+| Severity | `error` |
+
+### Why This Might Happen
+
+- AI features, document processing and storage use credits. The workspace, or the workspace that pays for it, has none left, so the platform refused this request.
+- Nothing was changed by the refused request.
+- Retrying does not help until credits are added or the plan is upgraded.
+
+### Diagnostics
+
+- `eai whoami` (read-only) — Confirm the signed-in user and the workspace that ran out of credits.
+
+### Fixes
+
+- `Ask a workspace admin to top up credits or upgrade the plan in the Admin Portal` (read-only) — Credits and plans are managed in the Admin Portal, not the CLI. Free Experiment workspaces also receive new credits each month.
+
+### Stop Conditions
+
+- The code is CREDITS_EXHAUSTED. Retry only after credits are added or the plan is upgraded.
+
+### Escalation Evidence
+
+- active workspace slug
+- command that was refused
+- request ID if present
 
 ## E290: No app ownership record was found for this app in the selected workspace.
 
