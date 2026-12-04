@@ -215,8 +215,11 @@ esac
     }
   }
 
-  test('3796-apps-sso-cli:AC-2 accepts the app settings and keeps the workspace ID required in fixed mode', async () => {
-    await withAppSettings(['EAI_TENANT_MODE=fixed', 'EAI_COMPANY_SIGN_IN_ENABLED=true'], (result) => {
+  test.each([
+    { name: 'default fixed mode', settings: [] },
+    { name: 'explicit fixed mode, company sign-in on', settings: ['EAI_TENANT_MODE=fixed', 'EAI_COMPANY_SIGN_IN_ENABLED=true'] },
+  ])('3796-apps-sso-cli:AC-2 accepts the app settings ($name) and keeps the workspace ID required', async ({ settings }) => {
+    await withAppSettings(settings, (result) => {
       expect(result.status).toBe('pass');
       expect(result.summary.requiredEnv).toContain('NEXT_PUBLIC_EAI_TENANT_ID');
       expect(result.summary.optionalEnv).toEqual(['EAI_TENANT_MODE', 'EAI_COMPANY_SIGN_IN_ENABLED']);

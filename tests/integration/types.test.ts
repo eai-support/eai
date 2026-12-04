@@ -2314,6 +2314,7 @@ describe('collectTypeDefaultValueValidationIssues', () => {
 describe('appUserPermissions (3796-apps-sso-cli:AC-3)', () => {
   test.each([
     { name: 'absent (read only)', permissions: undefined },
+    { name: 'empty', permissions: [] },
     { name: 'all four', permissions: ['create', 'update_own', 'update_any', 'delete_own'] },
   ])('3796-apps-sso-cli:AC-3 accepts $name', ({ permissions }) => {
     const type = { ...buildObjectType([]), ...(permissions ? { appUserPermissions: permissions } : {}) } as ObjectTypeDefinition;

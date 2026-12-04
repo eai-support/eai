@@ -998,6 +998,7 @@ describe('eai provision entra', () => {
     test.each([
       ['--redirect-uri', 'https://app.example.test/api/auth/callback/microsoft-entra-id'],
       ['--force'],
+      ['--rotate-secret'],
       ['--create-local-secret'],
     ])('3796-apps-sso-cli:AC-5 a page move with %s on an app with sign-in is refused before any change', async (...extra) => {
       await setupExistingApp();
