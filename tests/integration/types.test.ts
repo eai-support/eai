@@ -74,6 +74,7 @@ import {
   toAppManifestObjectTypes,
   trySeedViaAppManifestPublish,
   validateObjectTypeAppOwnedStorageMetadata,
+  validateObjectTypeAppUserPermissions,
   validateObjectTypeStorageMetadata,
   verifyTypeSeedConvergence,
   verifyTypeSeedConvergenceWithRetry,
@@ -2307,6 +2308,33 @@ describe('collectTypeDefaultValueValidationIssues', () => {
         issue: expect.stringContaining('must match one of the select option values'),
       },
     ]);
+  });
+});
+
+describe('appUserPermissions (3796-apps-sso-cli:AC-3)', () => {
+  test.each([
+    { name: 'absent (read only)', permissions: undefined },
+    { name: 'empty', permissions: [] },
+    { name: 'all four', permissions: ['create', 'update_own', 'update_any', 'delete_own'] },
+  ])('3796-apps-sso-cli:AC-3 accepts $name', ({ permissions }) => {
+    const type = { ...buildObjectType([]), ...(permissions ? { appUserPermissions: permissions } : {}) } as ObjectTypeDefinition;
+    expect(validateObjectTypeAppUserPermissions(type)).toEqual([]);
+  });
+
+  test.each([
+    { name: 'an unknown value', permissions: ['create', 'delete_any'] },
+    { name: 'a duplicate', permissions: ['create', 'create'] },
+    { name: 'a non-list', permissions: 'create' },
+  ])('3796-apps-sso-cli:AC-3 refuses $name', ({ permissions }) => {
+    const type = { ...buildObjectType([]), appUserPermissions: permissions } as unknown as ObjectTypeDefinition;
+    expect(validateObjectTypeAppUserPermissions(type)).toEqual([
+      expect.stringContaining('appUserPermissions must list unique values from: create, update_own, update_any, delete_own'),
+    ]);
+  });
+
+  test('3796-apps-sso-cli:AC-3 the app manifest publishes the declared permissions', () => {
+    const type: ObjectTypeDefinition = { ...buildObjectType([]), slug: 'workflow', appUserPermissions: ['create', 'update_own'] };
+    expect(toAppManifestObjectTypes([type])[0]).toMatchObject({ slug: 'workflow', appUserPermissions: ['create', 'update_own'] });
   });
 });
 

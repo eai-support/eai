@@ -7,6 +7,7 @@ import { findProjectRoot } from './config.js';
 const exec = promisify(execFile);
 
 export const RUNTIME_CONTRACT_FILE = 'eai.runtime.json';
+const TENANT_ID_ENV = 'NEXT_PUBLIC_EAI_TENANT_ID';
 
 export type RuntimeFindingSeverity = 'error' | 'warning' | 'info';
 
@@ -24,6 +25,7 @@ export interface RuntimeValidationResult {
   findings: RuntimeValidationFinding[];
   summary: {
     requiredEnv: string[];
+    optionalEnv: string[];
     requiredSecrets: string[];
     optionalSecrets: string[];
     smokeTests: RuntimeSmokeTest[];
@@ -62,6 +64,7 @@ export interface RuntimeContract {
 
 export interface RuntimeEnvironmentShape {
   required: string[];
+  optional: string[];
   tenantKeyPattern?: {
     keysEnv?: string;
     tenantIdEnv?: string;
@@ -178,6 +181,7 @@ export function normalizeRuntimeContract(raw: RuntimeContract): NormalizedRuntim
     raw,
     environment: {
       required: stringArray(environment.required),
+      optional: stringArray(environment.optional),
       tenantKeyPattern,
     },
     secrets: {
@@ -305,6 +309,7 @@ export async function validateRuntimeContract(projectRoot?: string): Promise<Run
       ],
       summary: {
         requiredEnv: [],
+        optionalEnv: [],
         requiredSecrets: [],
         optionalSecrets: [],
         smokeTests: [],
@@ -421,6 +426,26 @@ export async function validateRuntimeContract(projectRoot?: string): Promise<Run
     }
   }
 
+  const tenantMode = env.EAI_TENANT_MODE || 'fixed';
+  if (tenantMode !== 'fixed' && tenantMode !== 'group') {
+    findings.push({
+      code: 'runtime_tenant_mode_invalid',
+      severity: 'error',
+      message: 'EAI_TENANT_MODE must be fixed or group.',
+      fix: 'Leave EAI_TENANT_MODE unset for one workspace, or set it to group to serve the signed-in user\'s company workspaces.',
+    });
+  }
+  if (!['', 'true', 'false'].includes(env.EAI_COMPANY_SIGN_IN_ENABLED ?? '')) {
+    findings.push({
+      code: 'runtime_company_sign_in_invalid',
+      severity: 'error',
+      message: 'EAI_COMPANY_SIGN_IN_ENABLED must be true, false or unset.',
+      fix: 'Set EAI_COMPANY_SIGN_IN_ENABLED=true to show company sign-in, or false or unset to leave it off.',
+    });
+  }
+  // Group mode picks the workspace per signed-in user, so the fixed workspace ID becomes optional.
+  const groupOptional = tenantMode === 'group' && contract.environment.required.includes(TENANT_ID_ENV) ? [TENANT_ID_ENV] : [];
+
   const trackedSecretFiles = await findTrackedSecretFiles(root);
   if (trackedSecretFiles.length > 0) {
     findings.push({
@@ -447,7 +472,8 @@ export async function validateRuntimeContract(projectRoot?: string): Promise<Run
     status,
     findings,
     summary: {
-      requiredEnv: contract.environment.required,
+      requiredEnv: contract.environment.required.filter((name) => !groupOptional.includes(name)),
+      optionalEnv: [...contract.environment.optional, ...groupOptional],
       requiredSecrets: contract.secrets.required,
       optionalSecrets: contract.secrets.optional,
       smokeTests: contract.endpoints.smokeTests,

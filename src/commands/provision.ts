@@ -3,13 +3,15 @@
  */
 
 import { Command } from 'commander';
-import { appSigninFailureGuidance, safePlatformDiagnostics, safeRegistrationReference, safeSupportReference, type SafeRotationFailure } from '../lib/platform-diagnostics.js';
+import { appSigninFailureGuidance, companySignInNextStep, formatSafePlatformFailure, safePlatformDiagnostics, safeRegistrationReference, safeSupportReference, type SafeRotationFailure } from '../lib/platform-diagnostics.js';
 import chalk from 'chalk';
 import { chmod, lstat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { entraScopeEnvPatch, findProjectRoot, loadEnvFile, patchEnvFile } from '../lib/config.js';
 import { resolveActiveTenantContext, resolvePublicApiUrl } from '../lib/tenant-context.js';
 import {
+  describeSigninPage,
+  hostedSigninSettingHint,
   PlatformAPIClient,
   PlatformAPIRequestError,
   type LocalSigninBinding,
@@ -131,6 +133,36 @@ function hasUsableLocalEntraSecret(env: Record<string, string>): boolean {
   return normalizeLocalEntraSetting(env.ENTRA_CLIENT_SECRET) !== null;
 }
 
+/** Move an app that already has sign-in between pages; the setting is recorded only when the platform confirms. */
+async function moveSigninPage(root: string, client: PlatformAPIClient, appKey: string, companySignIn: boolean): Promise<void> {
+  const unknownOutcome = 'The outcome is unknown: the app may already be on the other page. Run the same command again; it confirms which page the app is on before recording anything.';
+  let response: Response;
+  try {
+    response = await client.moveAppSigninFlow(appKey, companySignIn);
+  } catch {
+    out.error('Moving the app to another sign-in page failed: the platform did not answer.');
+    out.info(unknownOutcome);
+    out.info('.env.local is unchanged.');
+    process.exit(1);
+  }
+  let payload: unknown;
+  try { payload = await response.json(); } catch { payload = undefined; }
+  const confirmed = payload && typeof payload === 'object' ? (payload as { companySignIn?: unknown }).companySignIn : undefined;
+  if (!response.ok || confirmed !== companySignIn) {
+    const diagnostics = safePlatformDiagnostics(response.status, payload, response.headers);
+    out.error(formatSafePlatformFailure('Moving the app to another sign-in page', diagnostics));
+    // Only a refusal (4xx) proves nothing moved. A server error, an unconfirmed answer or an unrecognised 409
+    // (the journal write after the move can conflict) may come after the move.
+    const refused = response.status >= 400 && response.status < 500 && response.status !== 409;
+    out.info(companySignInNextStep(diagnostics.code) ?? (refused ? 'The app stays on its current sign-in page.' : unknownOutcome));
+    out.info('.env.local is unchanged.');
+    process.exit(1);
+  }
+  await patchEnvFile(root, { EAI_COMPANY_SIGN_IN_ENABLED: String(companySignIn) });
+  out.success(describeSigninPage(companySignIn, { companySignIn }).text);
+  out.info(hostedSigninSettingHint(companySignIn));
+}
+
 function hasUsableLocalEntraClientId(env: Record<string, string>): boolean {
   return normalizeLocalEntraSetting(env.ENTRA_CLIENT_ID) !== null;
 }
@@ -224,6 +256,13 @@ function handleProvisionError(err: unknown, diag: DiagnosticsContext): never {
   const ctx = readErrorContext(err);
   const status = ctx.status;
   if (printAppSigninFailure(ctx, diag)) process.exit(1);
+  const companySignInStep = companySignInNextStep(ctx.serverCode);
+  if (companySignInStep) {
+    out.error(`App sign-in setup was refused [${ctx.serverCode}].`);
+    out.info(companySignInStep);
+    printServerDetail(ctx, diag, { includeServerMessage: false, includeServerCode: false });
+    process.exit(1);
+  }
 
   if (status === 404) {
     out.error('Entra provisioning is not available for this workspace or platform instance.');
@@ -371,10 +410,13 @@ provisionCommand
     (val: string, prev: string[]) => prev.concat(val),
     [] as string[],
   )
+  .option('--company-sign-in', 'Put the app on the company sign-in page, so people sign in with their organisation\'s Microsoft account')
+  .option('--no-company-sign-in', 'Move an app that already has sign-in back to the standard EAI sign-in page')
   .option('--debug', 'Print product-safe diagnostic status and request identifiers on failure', false)
   .addHelpText('after', `
 Examples:
   $ eai provision entra
+  $ eai provision entra --company-sign-in
   $ eai provision entra --force
   $ eai provision entra --rotate-secret
   $ eai provision entra --deauthorize --force
@@ -387,6 +429,10 @@ What happens:
   - If the registration already exists, confirms ENTRA_CLIENT_ID without rotating the secret
   - With --rotate-secret, rotates the existing app registration secret through the platform API
   - With --deauthorize --force, removes tenant authorization, deletes the app registration, and removes local ENTRA_CLIENT_ID/SECRET
+  - With --company-sign-in (or EAI_COMPANY_SIGN_IN_ENABLED=true in .env.local), asks for the company sign-in page,
+    records EAI_COMPANY_SIGN_IN_ENABLED=true and prints which sign-in page the platform put the app on
+  - With --company-sign-in or --no-company-sign-in on an app that already has ENTRA_CLIENT_ID, moves it between the
+    company and standard sign-in pages (workspace admin) and records the setting only when the platform confirms
   - With --redirect-uri, registers the given deployed callback(s) in addition to the local one (the platform merges them with any already registered)
   - With --company-tenant and --app-key, verifies this project's exact enrollment and runtime access before idempotent sign-in setup; existing secrets are preserved
   - Existing enrolled projects retain their current app scope even when those flags are omitted
@@ -413,8 +459,18 @@ Diagnostics:
       process.exit(1);
     }
 
+    // A page move on an app with sign-in runs on its own, so no other requested change is silently skipped.
+    const otherEntraChanges = Boolean((options.redirectUri as string[] | undefined)?.length || options.force || options.rotateSecret
+      || options.deauthorize || options.createLocalSecret || options.reissueLocalSecret);
+    if (options.companySignIn !== undefined && hasUsableLocalEntraClientId(env) && otherEntraChanges) {
+      out.error('Run the sign-in page move on its own: `eai provision entra --company-sign-in` (or `--no-company-sign-in`).');
+      out.info('Then run the other options in a separate `eai provision entra` command. Nothing was changed.');
+      process.exit(1);
+    }
+
     // Check if ENTRA_CLIENT_ID already exists
-    if (!scoped && hasUsableLocalEntraClientId(env) && !options.force && !options.rotateSecret && !options.deauthorize) {
+    if (!scoped && hasUsableLocalEntraClientId(env) && !options.force && !options.rotateSecret && !options.deauthorize
+      && options.companySignIn === undefined) {
       out.warn(`ENTRA_CLIENT_ID is already set for ${chalk.cyan(appName)}.`);
       out.info(`Use ${chalk.cyan('eai provision entra --force')} to re-check the remote registration and confirm ENTRA_CLIENT_ID.`);
       out.info(`Use ${chalk.cyan('eai provision entra --rotate-secret')} to rotate and write a new ENTRA_CLIENT_SECRET.`);
@@ -461,6 +517,11 @@ Diagnostics:
     const retryCommand = localSigninBinding ? `eai provision entra --company-tenant ${localSigninBinding.enrollmentOwnerTenantId} --app-key ${localSigninBinding.appKey} --tenant-id ${tenantId} --force` : 'eai provision entra --force';
 
     const client = new PlatformAPIClient(publicApiUrl, tenantId);
+
+    if (options.companySignIn !== undefined && hasUsableLocalEntraClientId(env)) {
+      await moveSigninPage(root, client, appName, options.companySignIn);
+      return;
+    }
 
     if (options.deauthorize) {
       if (options.rotateSecret) {
@@ -555,6 +616,8 @@ Diagnostics:
     const extraRedirectUris = (options.redirectUri as string[] | undefined) ?? [];
     const redirectUris = [localCallback, ...extraRedirectUris.filter((u) => u !== localCallback)];
     const existingClientId = normalizeLocalEntraSetting(env.ENTRA_CLIENT_ID);
+    // A recorded choice keeps the app on its page when provisioning is re-run without the flag.
+    const companySignIn = options.companySignIn ?? env.EAI_COMPANY_SIGN_IN_ENABLED === 'true';
 
     try {
       result = await client.provisionEntraApp({
@@ -564,6 +627,7 @@ Diagnostics:
         existingClientId: existingClientId ?? undefined,
         requireAppBinding: Boolean(localSigninBinding),
         ...(localSigninBinding ? { localSigninBinding } : {}),
+        companySignIn,
         // The platform route is intentionally idempotent: it creates on first run and
         // returns the existing app ID on later runs without attempting secret rotation.
         idempotent: true,
@@ -596,7 +660,13 @@ Diagnostics:
     // requiring manual portal clicks. Older PublicAPI versions return empty
     // arrays; in that case we leave the keys untouched rather than writing
     // empty strings.
+    const signinPage = describeSigninPage(companySignIn, result);
+    if (signinPage.warn) out.warn(signinPage.text);
+    else out.info(signinPage.text);
+    if (options.companySignIn !== undefined) out.info(hostedSigninSettingHint(options.companySignIn));
+
     const optionalEnv = entraScopeEnvPatch(result.scopes);
+    if (options.companySignIn !== undefined) optionalEnv.EAI_COMPANY_SIGN_IN_ENABLED = String(options.companySignIn);
     optionalEnv.ENTRA_REDIRECT_URIS = redirectUris.join(' ');
     optionalEnv.AUTH_URL = authRuntime.authUrl;
     optionalEnv.NEXTAUTH_URL = authRuntime.siteUrl;

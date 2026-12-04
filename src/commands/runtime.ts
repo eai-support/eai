@@ -16,6 +16,7 @@ function toRuntimeJsonOutput(result: RuntimeValidationResult): Record<string, un
     findings: result.findings,
     summary: {
       requiredEnv: result.summary.requiredEnv,
+      optionalEnv: result.summary.optionalEnv,
       requiredProtectedEnvNames: result.summary.requiredSecrets,
       optionalProtectedEnvNames: result.summary.optionalSecrets,
       smokeTests: result.summary.smokeTests,
