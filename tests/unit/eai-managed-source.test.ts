@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, link, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import inquirer from 'inquirer';
@@ -17,6 +18,8 @@ import {
 } from '../../src/lib/eai-managed-source.js';
 
 const exec = promisify(execFile);
+const require = createRequire(import.meta.url);
+const bundledTemplateCommit = (require('../../resources/linked-sources.json') as { appTemplate: { commit: string } }).appTemplate.commit;
 const templateCommit = 'a'.repeat(40);
 const cleanup: string[] = [];
 const hash = (value: string | Buffer): string => `sha256:${createHash('sha256').update(value).digest('hex')}`;
@@ -125,11 +128,11 @@ async function put(root: string, path: string, content: string | Buffer): Promis
   await writeFile(join(root, path), content, { mode: 0o644 });
 }
 
-async function project(): Promise<string> {
+async function project(options: { commit?: string; extraFiles?: Record<string, string | Buffer> } = {}): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'cli-managed-source-'));
   cleanup.push(root);
   for (const [path, content] of Object.entries({
-    '.eai-manifest.json': JSON.stringify({ template: { repo: 'https://github.com/eai-support/eai-app-template.git', commit: templateCommit } }),
+    '.eai-manifest.json': JSON.stringify({ template: { repo: 'https://github.com/eai-support/eai-app-template.git', commit: options.commit ?? templateCommit } }),
     '.gitignore': 'node_modules/\n.env*\npublic/ignored.png\n',
     'package.json': '{"name":"local-app","private":true}',
     'eai.config.ts': 'export default { appKey: "local-app" };',
@@ -141,6 +144,7 @@ async function project(): Promise<string> {
     'public/scaffold.svg': '<svg />',
     '.github/workflows/eai-app.yml': 'platform workflow',
     'README.md': 'original scaffold documentation',
+    ...options.extraFiles,
   })) await put(root, path, content);
   await exec('git', ['init', '--quiet'], { cwd: root });
   await exec('git', ['add', '.'], { cwd: root });
@@ -259,6 +263,51 @@ describe('managed local source snapshot', () => {
 
     await put(root, path, await readFile(join(canonicalManagedDeployResourceRoot(), path)));
     expect((await buildCliManagedSourceBundle(root)).bundle.files.map(file => file.path)).toContain(path);
+  });
+
+  test('accepts untouched evidence tests from a staged non-bundled template but rejects local edits (#3799)', async () => {
+    const path = 'tests/source-unknown-deployment-evidence.test.mjs';
+    const stagedCommit = '6feeb3907327675ae6b431ffa74f4b43d81807cb';
+    const stagedTest = 'test("staged v1.0.30 workflow layout", () => {});\n';
+    const root = await project({ commit: stagedCommit, extraFiles: { [path]: stagedTest } });
+
+    await put(root, 'src/app/page.tsx', 'export default function Page() { return "app edit"; }');
+    const { bundle } = await buildCliManagedSourceBundle(root);
+    expect(bundle.templateCommitSha).toBe(stagedCommit);
+    expect(bundle.files.map(file => file.path)).toContain(path);
+
+    await put(root, path, 'test("tampered staged test", () => {});\n');
+    await expect(buildCliManagedSourceBundle(root)).rejects.toMatchObject({
+      code: 'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
+      message: expect.stringContaining(path),
+    });
+  });
+
+  test('enforces the canonical evidence digest for bundled-template and migrated projects (#3799)', async () => {
+    const path = 'tests/source-unknown-deployment-evidence.test.mjs';
+    const bundledRoot = await project({
+      commit: bundledTemplateCommit,
+      extraFiles: { [path]: 'test("stale bundled baseline", () => {});\n' },
+    });
+    await expect(buildCliManagedSourceBundle(bundledRoot)).rejects.toMatchObject({
+      code: 'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
+    });
+    await put(bundledRoot, path, await readFile(join(canonicalManagedDeployResourceRoot(), path)));
+    expect((await buildCliManagedSourceBundle(bundledRoot)).bundle.files.map(file => file.path)).toContain(path);
+
+    const migratedRoot = await project({ extraFiles: { [path]: 'test("old pre-migration test", () => {});\n' } });
+    const nextCommit = 'b'.repeat(40);
+    const repo = 'https://github.com/eai-support/eai-app-template.git';
+    await put(migratedRoot, '.eai-manifest.json', JSON.stringify({ template: { repo, commit: nextCommit } }));
+    await exec('git', ['add', '--', '.eai-manifest.json'], { cwd: migratedRoot });
+    await exec('git', [
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '--quiet', '-m', 'Migrate reviewed template',
+      '-m', `EAI-Template-Migration-From: ${templateCommit}\nEAI-Template-Migration-To: ${nextCommit}\nEAI-Template-Migration-Repository: ${repo}`,
+    ], { cwd: migratedRoot });
+    await expect(buildCliManagedSourceBundle(migratedRoot)).rejects.toMatchObject({
+      code: 'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
+    });
   });
 
   test('writes recomputable local evidence without embedding source bytes', async () => {
