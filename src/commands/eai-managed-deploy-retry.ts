@@ -4,7 +4,11 @@ import {
   loadManagedDeployState,
   type ManagedDeployState,
 } from "../lib/eai-managed-deploy.js";
-import { PlatformAPIClient, type CliManagedGithubLinkSession } from "../lib/api.js";
+import {
+  PlatformAPIClient,
+  isManagedPublicRequestTimeout,
+  type CliManagedGithubLinkSession,
+} from "../lib/api.js";
 import { validateCliGithubLinkSession, type CliManagedSourceScope } from "../lib/eai-managed-source-client.js";
 import {
   MANAGED_DEPLOY_ENVIRONMENTS,
@@ -213,16 +217,28 @@ export async function retryCustomerSource(
       );
     }
     await requireRetryGithubBinding(retryClient, state);
-    await requireApiSuccess(
-      await retryClient.requestSourceUnknownDeployment(context.tenantId, appKey, {
-        operationId,
-        targetTenantId,
-        environment,
-      }),
-      "DEPLOYMENT_HANDOFF_FAILED",
-      () =>
-        `Repair the reported runtime or TenantInfra problem, then retry ${operationId}; accepted build evidence will be reused.`,
-    );
+    try {
+      await requireApiSuccess(
+        await retryClient.requestSourceUnknownDeployment(context.tenantId, appKey, {
+          operationId,
+          targetTenantId,
+          environment,
+        }),
+        "DEPLOYMENT_HANDOFF_FAILED",
+        (_payload, status) =>
+          status === 408 || status === 504
+            ? `Deployment handoff timed out on the server. Run --resume ${operationId} --wait to check whether the server already completed the rollout before re-retrying.`
+            : `Repair the reported runtime or TenantInfra problem, then retry ${operationId}; accepted build evidence will be reused.`,
+      );
+    } catch (error) {
+      if (!isManagedPublicRequestTimeout(error)) throw error;
+      // The server may still complete the rollout after the client request deadline expires.
+      fail(
+        "DEPLOYMENT_HANDOFF_TIMEOUT",
+        `Deployment handoff for ${operationId} timed out before PublicAPI replied.`,
+        `Run --resume ${operationId} --wait to check whether the server already completed the rollout before re-retrying.`,
+      );
+    }
     const operation = await pollExactOperation(
       retryClient,
       { tenantId: context.tenantId, targetTenantId, appKey, operationId },

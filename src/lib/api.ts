@@ -2442,15 +2442,18 @@ export class PlatformAPIClient {
     );
   }
 
+  /** Request or release the source-unknown deployment handoff; runtime rollout setup may take ~60s+. */
   async requestSourceUnknownDeployment(
     tenantId: string,
     appKey: string,
     data: SourceUnknownDeploymentRequest,
+    timeoutMs?: number,
   ): Promise<Response> {
     return this.managedPublicRequest(
       `${PUBLIC_PLATFORM_PATH}/tenants/${encodeURIComponent(tenantId)}/apps/${encodeURIComponent(appKey)}/source-unknown/deploy`,
       'POST',
       data,
+      { ceilingMs: MANAGED_RUNTIME_SETUP_TIMEOUT_MS, timeoutMs },
     );
   }
 
