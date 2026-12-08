@@ -1164,6 +1164,83 @@ export const errorGuidanceCatalog = [
       'Canonical contract: https://docs.eai.software/services/publicapi/v4/resource-mutation-contract',
   },
   {
+    code: 'E277',
+    reasonCode: 'resource_version_conflict',
+    title: 'Resource version conflict; the record changed before this update ran.',
+    category: 'resource_data',
+    severity: 'error',
+    appliesTo: ['resources.update', 'resources.action', 'resources.batch-update', 'publicapi'],
+    publicSafe: true,
+    why: [
+      'Optimistic locking rejected the update because the supplied --version is older than the stored resource version.',
+      'Another writer or a resource action updated the record after you last read it.',
+      'Reusing the stale --version will fail again until you read the latest record and version.',
+    ],
+    evidenceToCheck: [
+      'The current record and version returned by eai resources get <type> <id> --format json.',
+      'The expected and actual version numbers in the 409 conflict message.',
+    ],
+    diagnostics: [
+      {
+        command: 'eai resources get <type> <id> --format json',
+        purpose: 'Fetch the current record data and latest version before retrying.',
+        mutates: false,
+      },
+    ],
+    fixes: [
+      {
+        command: 'eai resources update <type> <id> --data \'<json>\' --version <current-version>',
+        purpose: 'Retry the full replacement update using the latest version from eai resources get.',
+        mutates: true,
+        when: 'Run after merging any concurrent changes into your replacement --data payload.',
+      },
+    ],
+    retry: {
+      allowed: true,
+      maxAttempts: 1,
+      stopWhen: [
+        'The refreshed version still returns a 409 version conflict because another writer is actively modifying the record.',
+        'The resource was deleted or permission changed between the read and retry.',
+      ],
+    },
+    escalation: {
+      audience: 'eai-maintainer',
+      neededWhen: [
+        'An update using the immediately fetched current version still returns a 409 version conflict with no concurrent writer.',
+      ],
+      include: ['resource type and ID (no secrets)', 'HTTP status', 'request ID', 'CLI version'],
+    },
+    safety: {
+      mutatesState: true,
+      mayWriteSecrets: false,
+      mayDeleteData: false,
+      publicSafe: true,
+    },
+    match: [
+      {
+        operation: 'resources.update',
+        status: 409,
+      },
+      {
+        operation: 'resources.batch-update',
+        status: 409,
+      },
+      {
+        serverCode: 'VERSION_CONFLICT',
+      },
+      {
+        serverCode: 'RESOURCE_VERSION_CONFLICT',
+      },
+      {
+        status: 409,
+        messageIncludes: ['version conflict', 'version mismatch', 'expected version'],
+      },
+      {
+        messageIncludes: ['version conflict on resource', 'version conflict:'],
+      },
+    ],
+  },
+  {
     code: 'E280',
     reasonCode: 'workflow_operator_required',
     title: 'Workflow runtime binding requires operator assistance.',

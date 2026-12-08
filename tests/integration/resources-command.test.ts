@@ -603,6 +603,115 @@ describe('eai resources command guidance', () => {
       projectionMode: 'deferred',
     });
   });
+
+  test.each([
+    { label: 'plain conflict message', body: { error: "Version conflict on resource 'project-1': expected 1, actual 2" } },
+    { label: 'server E205 code', body: { error: { code: 'E205', message: "Version conflict on resource 'project-1': expected 1, actual 2" } } },
+    { label: 'server VERSION_CONFLICT code', body: { error: { code: 'VERSION_CONFLICT', message: "Version conflict on resource 'project-1': expected 1, actual 2" } } },
+  ])('update 409 attaches resource_version_conflict guidance instead of child_relation_invalid in text and JSON ($label) [3833-resource-conflict-guidance:AC-1,AC-2]', async ({ body }) => {
+    mockServer.server.use(
+      http.put(`${API_BASE}/v4/data/resources/test-tenant-id/project/project-1`, () =>
+        HttpResponse.json(body, { status: 409 }),
+      ),
+    );
+
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit called');
+    }) as never);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(
+      resourcesCommand.parseAsync(
+        ['update', 'Project', 'project-1', '--data', '{"name":"Demo"}', '--version', '1'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('process.exit called');
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const textOutput = joinedConsoleOutput(errSpy);
+    expect(textOutput).toContain("Version conflict on resource 'project-1': expected 1, actual 2");
+    expect(textOutput).toContain('Reason: resource_version_conflict');
+    expect(textOutput).toContain('eai resources get <type> <id>');
+    expect(textOutput).toContain('--version');
+    expect(textOutput).not.toContain('child_relation_invalid');
+    expect(textOutput).not.toContain('bootstrap-admin');
+    expect(textOutput).not.toContain('user invite');
+
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await expect(
+      resourcesCommand.parseAsync(
+        ['update', 'Project', 'project-1', '--data', '{"name":"Demo"}', '--version', '1', '--format', 'json'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('process.exit called');
+
+    const jsonOutput = String(stdoutSpy.mock.calls.at(-1)?.[0] ?? '');
+    const parsed = JSON.parse(jsonOutput) as {
+      error: {
+        code: string;
+        suggestion: string;
+        guidance: {
+          code: string;
+          reasonCode: string;
+          diagnostics: Array<{ command: string; mutates: boolean }>;
+          fixes: Array<{ command: string; mutates: boolean }>;
+        };
+        diagnostics: { status: number; message: string };
+      };
+    };
+    expect(parsed.error.code).toBe('E277');
+    expect(parsed.error.suggestion).toContain('eai resources get <type> <id>');
+    expect(parsed.error.suggestion).toContain('--version');
+    expect(parsed.error.guidance.code).toBe('E277');
+    expect(parsed.error.guidance.reasonCode).toBe('resource_version_conflict');
+    expect(parsed.error.guidance.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ command: 'eai resources get <type> <id> --format json', mutates: false }),
+      ]),
+    );
+    expect(parsed.error.guidance.fixes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ command: expect.stringContaining('--version'), mutates: true }),
+      ]),
+    );
+    expect(parsed.error.diagnostics.status).toBe(409);
+    expect(jsonOutput).not.toContain('child_relation_invalid');
+    expect(jsonOutput).not.toContain('bootstrap-admin');
+    expect(jsonOutput).not.toContain('user invite');
+  });
+
+  test('action 409 version conflict resolves resource_version_conflict and create 409 never emits child_relation_invalid [3833-resource-conflict-guidance:AC-1,AC-2]', async () => {
+    mockServer.server.use(
+      http.post(`${API_BASE}/v4/data/resources/test-tenant-id/project/project-1/actions/publish`, () =>
+        HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: "Version conflict on resource 'project-1': expected 1, actual 2" } }, { status: 409 }),
+      ),
+      http.post(`${API_BASE}/v4/data/resources/test-tenant-id/project`, () =>
+        HttpResponse.json({ error: { code: 'CONFLICT', message: 'A project with this slug already exists.' } }, { status: 409 }),
+      ),
+    );
+
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await resourcesCommand.parseAsync(['action', 'project', 'project-1', 'publish', '--format', 'json'], { from: 'user' });
+    const actionPayload = JSON.parse(String(stdoutSpy.mock.calls.at(-1)?.[0] ?? '')) as {
+      error: { code: string; guidance: { reasonCode: string } };
+    };
+    expect(actionPayload.error.code).toBe('E277');
+    expect(actionPayload.error.guidance.reasonCode).toBe('resource_version_conflict');
+
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit called');
+    }) as never);
+    await expect(
+      resourcesCommand.parseAsync(['create', 'project', '--data', '{"slug":"dup"}', '--format', 'json'], { from: 'user' }),
+    ).rejects.toThrow('process.exit called');
+
+    const createJson = String(stdoutSpy.mock.calls.at(-1)?.[0] ?? '');
+    const createPayload = JSON.parse(createJson) as { error: { code: string; guidance?: unknown } };
+    expect(createPayload.error.code).toBe('E205');
+    expect(createPayload.error.guidance).toBeUndefined();
+    expect(createJson).not.toContain('child_relation_invalid');
+    expect(createJson).not.toContain('bootstrap-admin');
+  });
 });
 
 describe('published Object Type identifier matching', () => {

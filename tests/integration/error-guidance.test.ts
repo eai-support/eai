@@ -435,6 +435,45 @@ describe('error guidance catalog', () => {
     );
     expect(guidance?.retry.maxAttempts).toBe(1);
   });
+
+  test('resource 409 version conflict resolves resource_version_conflict without child_relation_invalid [3833-resource-conflict-guidance:AC-1,AC-2]', () => {
+    const fromOperation = findGuidance({
+      operation: 'resources.update',
+      status: 409,
+      code: 'E205',
+      message: "Version conflict on resource 'project-1': expected 1, actual 2",
+    });
+
+    expect(fromOperation?.code).toBe('E277');
+    expect(fromOperation?.reasonCode).toBe('resource_version_conflict');
+    expect(fromOperation?.diagnostics.map((item) => item.command)).toContain('eai resources get <type> <id> --format json');
+    expect(fromOperation?.fixes.map((item) => item.command).join(' ')).toContain('--version');
+    expect(JSON.stringify(fromOperation)).not.toContain('bootstrap-admin');
+    expect(JSON.stringify(fromOperation)).not.toContain('user invite');
+
+    const envelope = formatErrorJSON(ErrorCode.E205, {
+      details: "Version conflict on resource 'project-1': expected 1, actual 2",
+    }) as { error: { guidance?: { code: string; reasonCode: string } } };
+    expect(envelope.error.guidance?.code).toBe('E277');
+    expect(envelope.error.guidance?.reasonCode).toBe('resource_version_conflict');
+  });
+
+  test.each(['workspace.bootstrap-admin', 'user.role', 'user.invite'])(
+    'child_relation_invalid (E205) continues to resolve for %s [3833-resource-conflict-guidance:AC-3]',
+    (operation) => {
+      const guidance = findGuidance({
+        operation,
+        status: 403,
+        code: 'E205',
+        serverCode: 'CHILD_RELATION_INVALID',
+        message: 'Tenant child is not an immediate child of parent',
+      });
+
+      expect(guidance?.code).toBe('E205');
+      expect(guidance?.reasonCode).toBe('child_relation_invalid');
+      expect(guidance?.appliesTo).toContain(operation);
+    },
+  );
 });
 
 describe('platform reason code guidance', () => {
@@ -644,6 +683,22 @@ describe('eai errors command', () => {
     const payload = JSON.parse(result.stdout) as { ok: boolean; error: { message: string } };
     expect(payload.ok).toBe(false);
     expect(payload.error.message).toContain('NOT_A_REAL_SERVER_CODE');
+  });
+
+  test('explains E205 and resource_version_conflict in JSON mode [3833-resource-conflict-guidance:AC-1,AC-3]', async () => {
+    const childResult = await runCommand(ctx, 'eai errors explain E205 --format json');
+    expect(childResult.exitCode).toBe(0);
+    expect(JSON.parse(childResult.stdout)).toMatchObject({
+      ok: true,
+      guidance: { code: 'E205', reasonCode: 'child_relation_invalid' },
+    });
+
+    const conflictResult = await runCommand(ctx, 'eai errors explain resource_version_conflict --format json');
+    expect(conflictResult.exitCode).toBe(0);
+    expect(JSON.parse(conflictResult.stdout)).toMatchObject({
+      ok: true,
+      guidance: { code: 'E277', reasonCode: 'resource_version_conflict' },
+    });
   });
 
   test('lists known guidance in JSON mode', async () => {
