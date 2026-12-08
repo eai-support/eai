@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Bundle template v1.0.31 (up from v1.0.27), which adds company sign-in for
-  apps: the deploy workflow and evidence collector send the app's
-  `EAI_COMPANY_SIGN_IN_ENABLED` and `EAI_TENANT_MODE` settings. It also brings
+  apps: CLI-managed deploy evidence carries the app's
+  `EAI_COMPANY_SIGN_IN_ENABLED` and `EAI_TENANT_MODE` settings, and an invalid
+  value in either fails the build in every deploy mode. It also brings
   v1.0.28 to v1.0.30: the deploy workflow now fails on high-severity production
   dependency advisories (`npm audit --omit=dev --audit-level=high`) and checks,
   rather than installs, the Linux CSS bindings. A customer-owned app adopting

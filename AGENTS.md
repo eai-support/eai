@@ -69,9 +69,9 @@ TypeScript (strict, ESM), Node, Commander.js, npm, Vitest. Do not use the worksp
   `eai template check` are read-only previews; template/UI drift is reviewed and copied manually.
 - **App-template pin release order (`#3639`)**: Before publishing the CLI, verify the bundled `eai-support/eai-app-template`
   version and commit from `resources/linked-sources.json` in all hosted regions, TEST (`ae`, `cc`, `swc`) and
-  PROD (`ae`, `cc`, `gwc`).
-  Use the reviewed `enterpriseaigroup/Infra2025` configuration and the `template-pins-preview` then `template-pins-only`
-  workflow for PROD. Record the verified approvals in `.eai/platform-approved-app-template.json`.
+  PROD (`ae`, `cc`, `swc`).
+  Use the reviewed `enterpriseaigroup/Infra2025` configuration: `template-pins-preview` then `template-pins-only` for
+  PROD `ae` and `cc`, and the protected Sweden publication for PROD `swc`. Record the verified approvals in `.eai/platform-approved-app-template.json`.
   Run `node scripts/verify-platform-approved-template.cjs` to check the release evidence.
 - Core release flow: `enterpriseaigroup/eai-stack` `docs/interim-cicd-runbook.md`. This repo's release workflow keeps its own style.
 - `CLAUDE.md` is a symlink to this file; edit only `AGENTS.md`.
