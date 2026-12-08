@@ -528,6 +528,23 @@ export function buildGitHubConnectionPayload(params: {
   };
 }
 
+function failPortalConnectionConflict(
+  record: ExistingGitHubConnectionRecord,
+  tenantId: string,
+  repoOwner: string,
+): never {
+  const existingId = sanitizeUpstreamMessage(record.id ?? "unknown", "unknown");
+  const existingInstallation = sanitizeUpstreamMessage(
+    String(record.data.installationId ?? "unknown"),
+    "unknown",
+  );
+  fail(
+    "GITHUB_PORTAL_CONNECTION_CONFLICT",
+    `Account "${repoOwner}" already has an Admin Portal OAuth-verified GitHub connection (resource ${existingId}, installation ${existingInstallation}) on tenant ${tenantId}.`,
+    `Reconnect or update the GitHub App installation for ${repoOwner} in Admin Portal deployment settings, or disconnect the existing Portal OAuth record (${existingId}) first.`,
+  );
+}
+
 /** Determine whether to keep, update in-place, or create a tenant `github-connection` record. */
 export function planGitHubConnectionUpsert(params: {
   readonly records: readonly ExistingGitHubConnectionRecord[];
@@ -586,6 +603,21 @@ export function planGitHubConnectionUpsert(params: {
       };
     }
 
+    // Fail closed before selecting any CLI-owned row if an active Portal OAuth record binds this account to a different installationId.
+    const activePortalConflict = accountMatches.find(
+      (record) =>
+        isPortalOAuthRecord(record.data) &&
+        !isExplicitlyDisconnected(record.data) &&
+        !matchesInstallationId(record.data, params.installationId),
+    );
+    if (activePortalConflict) {
+      failPortalConnectionConflict(
+        activePortalConflict,
+        params.tenantId,
+        params.repoOwner,
+      );
+    }
+
     // Prefer matching CLI-owned records for in-place PUT updates to avoid touching Portal OAuth records.
     const target =
       accountMatches.find((record) => isCliOwnedRecord(record.data)) ??
@@ -596,22 +628,8 @@ export function planGitHubConnectionUpsert(params: {
     );
 
     if (isPortalOAuthRecord(target.data)) {
-      if (!sameInstallation) {
-        if (!isExplicitlyDisconnected(target.data)) {
-          const existingId = sanitizeUpstreamMessage(
-            target.id ?? "unknown",
-            "unknown",
-          );
-          const existingInstallation = sanitizeUpstreamMessage(
-            String(target.data.installationId ?? "unknown"),
-            "unknown",
-          );
-          fail(
-            "GITHUB_PORTAL_CONNECTION_CONFLICT",
-            `Account "${params.repoOwner}" already has an Admin Portal OAuth-verified GitHub connection (resource ${existingId}, installation ${existingInstallation}) on tenant ${params.tenantId}.`,
-            `Reconnect or update the GitHub App installation for ${params.repoOwner} in Admin Portal deployment settings, or disconnect the existing Portal OAuth record (${existingId}) first.`,
-          );
-        }
+      // Never reactivate a disconnected/revoked Portal OAuth record in-place, even for the same installationId.
+      if (isExplicitlyDisconnected(target.data)) {
         return {
           mode: "create",
           data: buildGitHubConnectionPayload({
@@ -625,6 +643,9 @@ export function planGitHubConnectionUpsert(params: {
             connectedAt: params.connectedAt,
           }),
         };
+      }
+      if (!sameInstallation) {
+        failPortalConnectionConflict(target, params.tenantId, params.repoOwner);
       }
       requireUpdatableRecord(target, params.tenantId);
       return {
@@ -760,7 +781,7 @@ function connectionApiNextAction(status: number, tenantId: string): string {
   if (status === 400 || status === 422) {
     return "Check `--tenant-id`, `--installation-id`, and `--repo`, then retry.";
   }
-  return "Inspect PublicAPI and ResourceAPI health for this tenant, then retry.";
+  return "Inspect PublicAPI and tenant resource storage health for this tenant, then retry.";
 }
 
 export const deployGitHubCommand = new Command("github").description(

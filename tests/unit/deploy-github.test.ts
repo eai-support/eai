@@ -476,7 +476,7 @@ describe('3812-github-connection-cli-flow:AC-2 github-connection validation and 
       repository: 'Acme/app-one',
     });
 
-    // When both a Portal OAuth record and a CLI-owned record exist, PUT updates prefer the CLI-owned record.
+    // When both a disconnected Portal OAuth record and a CLI-owned record exist, PUT updates prefer the CLI-owned record.
     const cliRecord: ExistingGitHubConnectionRecord = {
       id: 'conn-cli-1',
       version: 3,
@@ -496,11 +496,140 @@ describe('3812-github-connection-cli-flow:AC-2 github-connection validation and 
     const preferredCli = planGitHubConnectionUpsert({
       ...baseInput,
       installationId: '99999',
-      records: [portalRecord, cliRecord],
+      records: [disconnectedPortal, cliRecord],
     });
     expect(preferredCli.mode).toBe('update');
     expect(preferredCli.existing?.id).toBe('conn-cli-1');
   });
+
+  test.each(['disconnected', 'revoked'] as const)(
+    '3812-github-connection-cli-flow:AC-2 creates a fresh CLI record instead of reactivating a %s Portal OAuth record with the same installationId',
+    (disconnectedStatus) => {
+      const disconnectedPortalSameInstall: ExistingGitHubConnectionRecord = {
+        id: 'conn-portal-revoked-same',
+        version: 4,
+        data: {
+          tenantId: 'tenant-1',
+          targetCompanyTenantId: 'tenant-1',
+          installationId: '12345',
+          accountLogin: 'Acme',
+          status: disconnectedStatus,
+          connectedBy: 'portal-admin-oid',
+          connectedAt: '2026-12-05T00:00:00.000Z',
+          customPortalField: 'do-not-copy',
+          metadata: {
+            source: 'github-user-oauth',
+            proofKind: 'github-user-oauth-v1',
+            verifiedGithubUserId: 4242,
+            verifiedAccountId: 4242,
+          },
+        },
+      };
+
+      const plan = planGitHubConnectionUpsert({
+        tenantId: 'tenant-1',
+        installationId: '12345',
+        repoOwner: 'Acme',
+        repoSlug: 'Acme/app-one',
+        connectedBy: 'cli-user-oid',
+        connectedAt: '2026-12-08T09:00:00.000Z',
+        records: [disconnectedPortalSameInstall],
+      });
+
+      expect(plan.mode).toBe('create');
+      expect(plan.existing).toBeUndefined();
+      expect(plan.data).toEqual({
+        tenantId: 'tenant-1',
+        targetCompanyTenantId: 'tenant-1',
+        installationId: '12345',
+        accountLogin: 'Acme',
+        status: 'connected',
+        connectedAt: '2026-12-08T09:00:00.000Z',
+        connectedBy: 'cli-user-oid',
+        metadata: {
+          source: 'eai-cli',
+          repository: 'Acme/app-one',
+        },
+      });
+      expect(plan.data.connectedBy).toBe('cli-user-oid');
+      expect(plan.data.customPortalField).toBeUndefined();
+      expect(plan.data.metadata?.proofKind).toBeUndefined();
+      expect(plan.data.metadata?.verifiedGithubUserId).toBeUndefined();
+      expect(plan.data.metadata?.verifiedAccountId).toBeUndefined();
+    },
+  );
+
+  test.each(['connected', 'disconnected'] as const)(
+    '3812-github-connection-cli-flow:AC-2 fails closed with GITHUB_PORTAL_CONNECTION_CONFLICT even when an older %s CLI-owned row exists alongside a newer active Portal OAuth record',
+    (staleCliStatus) => {
+      const activePortalRecord: ExistingGitHubConnectionRecord = {
+        id: 'conn-portal-active',
+        version: 5,
+        data: {
+          tenantId: 'tenant-1',
+          targetCompanyTenantId: 'tenant-1',
+          installationId: '12345',
+          accountLogin: 'Acme',
+          status: 'connected',
+          connectedBy: 'portal-admin-oid',
+          connectedAt: '2026-12-06T00:00:00.000Z',
+          metadata: {
+            source: 'github-user-oauth',
+            proofKind: 'github-user-oauth-v1',
+            verifiedGithubUserId: 4242,
+            verifiedAccountId: 4242,
+          },
+        },
+      };
+      const olderCliRecord: ExistingGitHubConnectionRecord = {
+        id: 'conn-cli-stale',
+        version: 2,
+        data: {
+          tenantId: 'tenant-1',
+          targetCompanyTenantId: 'tenant-1',
+          installationId: '77777',
+          accountLogin: 'Acme',
+          status: staleCliStatus,
+          connectedBy: 'old-cli-oid',
+          connectedAt: '2026-12-01T00:00:00.000Z',
+          metadata: {
+            source: 'eai-cli',
+            repository: 'Acme/old-app',
+          },
+        },
+      };
+
+      for (const records of [
+        [activePortalRecord, olderCliRecord],
+        [olderCliRecord, activePortalRecord],
+      ]) {
+        let conflictError: unknown;
+        try {
+          planGitHubConnectionUpsert({
+            tenantId: 'tenant-1',
+            installationId: '99999',
+            repoOwner: 'Acme',
+            repoSlug: 'Acme/app-one',
+            connectedBy: 'cli-user-oid',
+            connectedAt: '2026-12-08T09:00:00.000Z',
+            records,
+          });
+        } catch (error) {
+          conflictError = error;
+        }
+        expect(conflictError).toBeInstanceOf(ManagedDeployFailure);
+        expect((conflictError as ManagedDeployFailure).code).toBe(
+          'GITHUB_PORTAL_CONNECTION_CONFLICT',
+        );
+        expect((conflictError as ManagedDeployFailure).message).toContain(
+          'conn-portal-active',
+        );
+        expect((conflictError as ManagedDeployFailure).message).toContain(
+          '12345',
+        );
+      }
+    },
+  );
 
   test('3812-github-connection-cli-flow:AC-2 fails closed on cross-account active installationId conflict and only repairs blank/disconnected rows', () => {
     const activeOrgA: ExistingGitHubConnectionRecord = {

@@ -678,6 +678,122 @@ describe('eai deploy github connect & 403 GITHUB_CONNECTION_NOT_AUTHORIZED flow'
     expect(conflictResult.error.nextAction).toContain('Admin Portal');
   });
 
+  test('3812-github-connection-cli-flow:AC-2 creates a fresh CLI record via POST without PUT when a disconnected Portal OAuth record has the same installationId', async () => {
+    let postedBody: Record<string, unknown> | undefined;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+        const identity = tenantIdentityResponse(url);
+        if (identity) return identity;
+        if (method === 'GET' && url.startsWith(`${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`)) {
+          return jsonResponse({
+            docs: [
+              {
+                id: 'conn-portal-disconnected-1',
+                version: 4,
+                data: {
+                  tenantId: TENANT_ID,
+                  targetCompanyTenantId: TENANT_ID,
+                  installationId: '123456',
+                  accountLogin: 'acme-corp',
+                  status: 'disconnected',
+                  connectedBy: 'portal-admin-oid',
+                  connectedAt: '2026-12-01T00:00:00.000Z',
+                  customPortalFlag: true,
+                  metadata: {
+                    source: 'github-user-oauth',
+                    proofKind: 'github-user-oauth-v1',
+                    verifiedGithubUserId: 9001,
+                    verifiedAccountId: 9001,
+                  },
+                },
+              },
+            ],
+            hasNextPage: false,
+          });
+        }
+        if (method === 'POST' && url === `${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`) {
+          postedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return jsonResponse(
+            {
+              id: 'conn-cli-fresh-1',
+              version: 1,
+              data: postedBody.data,
+            },
+            201,
+          );
+        }
+        return jsonResponse({ message: `Unhandled ${method} ${url}` }, 500);
+      }),
+    );
+
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await deployCommand.parseAsync(
+      [
+        'github',
+        'connect',
+        '--installation-id',
+        '123456',
+        '--repo',
+        'acme-corp/planning-portal',
+        '--format',
+        'json',
+      ],
+      { from: 'user' },
+    );
+
+    expect(process.exitCode).toBe(0);
+    expect(calls.some((call) => call.startsWith('PUT '))).toBe(false);
+    expect(calls).toContain(`POST ${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`);
+    expect(postedBody).toEqual({
+      data: {
+        tenantId: TENANT_ID,
+        targetCompanyTenantId: TENANT_ID,
+        installationId: '123456',
+        accountLogin: 'acme-corp',
+        status: 'connected',
+        connectedBy: 'test-user-oid',
+        connectedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        metadata: {
+          source: 'eai-cli',
+          repository: 'acme-corp/planning-portal',
+        },
+      },
+    });
+    const postedData = postedBody?.data as Record<string, unknown>;
+    const postedMetadata = postedData.metadata as Record<string, unknown>;
+    expect(postedData.connectedBy).toBe('test-user-oid');
+    expect(postedData.customPortalFlag).toBeUndefined();
+    expect(postedMetadata.proofKind).toBeUndefined();
+    expect(postedMetadata.verifiedGithubUserId).toBeUndefined();
+    expect(postedMetadata.verifiedAccountId).toBeUndefined();
+
+    const result = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join('')) as {
+      ok: boolean;
+      action: string;
+      resourceId: string;
+      version: number;
+      connection: { connectedBy?: string; metadata?: Record<string, unknown> };
+    };
+    expect(result).toMatchObject({
+      ok: true,
+      action: 'created',
+      resourceId: 'conn-cli-fresh-1',
+      version: 1,
+      connection: {
+        connectedBy: 'test-user-oid',
+        metadata: {
+          source: 'eai-cli',
+          repository: 'acme-corp/planning-portal',
+        },
+      },
+    });
+  });
+
   test('3812-github-connection-cli-flow:AC-2 emits structured JSON on auth failure and sanitizes leaked tokens in API errors', async () => {
     // 1. Auth failure under --format json uses resolveCommandContext onError instead of process.exit text output.
     await clearTokens();
