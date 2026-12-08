@@ -44,6 +44,8 @@ export interface ManagedDeployOptions {
   resume?: string;
   retry?: string;
   recoverFailedReview?: string;
+  recoverFailedDeploy?: string;
+  workflowRunId?: string;
   wait: boolean;
   timeout: string;
   format: string;

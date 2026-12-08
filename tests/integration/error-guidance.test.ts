@@ -82,7 +82,7 @@ describe('error guidance catalog', () => {
   });
 
   test('app source and child conflicts resolve fixed public recovery guidance', () => {
-    for (const code of ['CLI_MANAGED_SOURCE_OPERATION_ACTIVE', 'CLI_MANAGED_SOURCE_PREDECESSOR_AMBIGUOUS', 'CLI_MANAGED_REVIEW_FAILURE_LIMIT', 'MANAGED_SOURCE_UNAVAILABLE']) {
+    for (const code of ['CLI_MANAGED_SOURCE_OPERATION_ACTIVE', 'CLI_MANAGED_SOURCE_PREDECESSOR_AMBIGUOUS', 'CLI_MANAGED_REVIEW_FAILURE_LIMIT', 'CLI_MANAGED_WORKFLOW_FAILURE_LIMIT', 'MANAGED_SOURCE_UNAVAILABLE']) {
       expect(findGuidanceByIdentifier(code)?.code).toBe('E263');
     }
     for (const code of ['TENANT_SLUG_CONFLICT', 'CHILD_TENANT_MATCH_AMBIGUOUS']) {

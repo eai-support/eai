@@ -1260,6 +1260,276 @@ describe('eai deploy app --target eai', () => {
     });
   });
 
+  describe('3800-managed-deploy-workflow-recovery:AC-1 and AC-2 --recover-failed-deploy', () => {
+    const deployOperationId = 'cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const workflowFailure = {
+      schemaVersion: 'eai.cli_managed_deployment_workflow_failure.v1',
+      receiptSha256: `sha256:${'f'.repeat(64)}`,
+      workflowRunId: 654321,
+      runAttemptCount: 2,
+      recordedAt: '2026-12-08T08:15:00.000Z',
+    };
+
+    beforeEach(async () => {
+      await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+    });
+
+    const unifiedOp = (environment = 'dev', overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+      ...completeUnifiedOperation({
+        operationId: deployOperationId,
+        sourceMode: 'eai-cli-generated',
+        environment,
+        repoOwner: 'eai-generated-apps',
+        repoName: 'app',
+        configHash: `sha256:${'c'.repeat(64)}`,
+      }),
+      status: 'pending',
+      sourceStatus: 'deploying',
+      ...overrides,
+    });
+
+    const sourceOp = (
+      status: string,
+      environment = 'dev',
+      overrides: Record<string, unknown> = {},
+    ): Record<string, unknown> => ({
+      ...completedManagedPublication(),
+      operationId: deployOperationId,
+      environment,
+      status,
+      githubLinkSessionId: 'github-link-123',
+      repositoryAuthority: 'eai-managed',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      ...overrides,
+    });
+
+    function recoverDeploy(extra: string[] = [], format = 'json'): Promise<unknown> {
+      return eaiManagedDeployCommand.parseAsync([
+        'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+        '--recover-failed-deploy', deployOperationId, ...extra, '--format', format,
+      ], { from: 'user' });
+    }
+
+    function stubDeployRecovery(options: {
+      unified?: Record<string, unknown>;
+      getSource?: Response;
+      postRecovery?: Response;
+    } = {}): { requests: Array<{ url: string; init?: RequestInit }> } {
+      const unified = options.unified ?? unifiedOp('dev');
+      const identity = stubManagedOperation(unified).getMockImplementation()!;
+      const requests: Array<{ url: string; init?: RequestInit }> = [];
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = String(input);
+        requests.push({ url, init });
+        if (url.includes(`/cli-managed-source/operations/${deployOperationId}/deployment-workflow-failure`)) {
+          return options.postRecovery ?? jsonResponse(sourceOp('failed', String(unified.environment ?? 'dev'), {
+            error: {
+              code: 'deployment_workflow_failed',
+              message: 'Deployment workflow run 654321 failed in GitHub Actions.',
+              retryable: false,
+            },
+            workflowFailure,
+          }));
+        }
+        if (url.includes(`/cli-managed-source/operations/${deployOperationId}?`)) {
+          return options.getSource ?? jsonResponse(sourceOp('deploying', String(unified.environment ?? 'dev')));
+        }
+        return identity(input);
+      }));
+      return { requests };
+    }
+
+    test.each(['json', 'text'] as const)(
+      'recovers a deploying eai-managed operation and prints publish-again guidance (%s)',
+      async (format) => {
+        const { requests } = stubDeployRecovery();
+        const lines: string[] = [];
+        vi.spyOn(process.stdout, 'write').mockImplementation((value) => { lines.push(String(value)); return true; });
+        vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+
+        await recoverDeploy([], format);
+
+        expect(process.exitCode).toBe(0);
+        const getSourceIdx = requests.findIndex(({ url }) =>
+          url.includes(`/cli-managed-source/operations/${deployOperationId}?`) && url.includes('environment=dev'),
+        );
+        const postIdx = requests.findIndex(({ url }) =>
+          url.includes(`/cli-managed-source/operations/${deployOperationId}/deployment-workflow-failure`),
+        );
+        expect(getSourceIdx).toBeGreaterThan(-1);
+        expect(postIdx).toBeGreaterThan(getSourceIdx);
+        expect(requests[postIdx].init?.method).toBe('POST');
+        const posted = JSON.parse(String(requests[postIdx].init?.body)) as Record<string, unknown>;
+        expect(posted).toEqual({
+          schemaVersion: 'eai.cli_managed_deployment_workflow_failure_request.v1',
+          targetTenantId: TENANT_ID,
+          environment: 'dev',
+          githubLinkSessionId: 'github-link-123',
+        });
+        expect(Object.hasOwn(posted, 'workflowRunId')).toBe(false);
+
+        if (format === 'json') {
+          const result = JSON.parse(lines.join(''));
+          expect(result).toMatchObject({
+            ok: true,
+            operationId: deployOperationId,
+            status: 'failed',
+            alreadyRecovered: false,
+            error: {
+              code: 'deployment_workflow_failed',
+              retryable: false,
+            },
+            workflowFailure,
+          });
+          expect(result.nextAction).toContain('failed deployment lock is cleared');
+          expect(result.nextAction).toContain(
+            `eai deploy app planning-portal --target eai --tenant-id ${TENANT_ID} --target-tenant-id ${TENANT_ID} --environment dev --source eai-managed`,
+          );
+        } else {
+          const text = lines.join('\n');
+          expect(text).toContain(`Failed deployment ${deployOperationId} was closed`);
+          expect(text).toContain('Workflow run: 654321');
+          expect(text).toContain('failed deployment lock is cleared');
+          expect(text).toContain('--environment dev --source eai-managed');
+        }
+      },
+    );
+
+    test('forwards --workflow-run-id to PublicAPI when explicitly supplied', async () => {
+      const { requests } = stubDeployRecovery();
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+      await recoverDeploy(['--workflow-run-id', '654321'], 'json');
+
+      expect(process.exitCode).toBe(0);
+      const postReq = requests.find(({ url }) => url.endsWith('/deployment-workflow-failure'));
+      expect(JSON.parse(String(postReq?.init?.body))).toMatchObject({ workflowRunId: 654321 });
+      const result = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
+      expect(result.workflowFailure.workflowRunId).toBe(654321);
+    });
+
+    test('rejects pending_review operation and suggests --recover-failed-review without POSTing', async () => {
+      const { requests } = stubDeployRecovery({
+        getSource: jsonResponse(sourceOp('pending_review', 'dev')),
+      });
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+      await recoverDeploy();
+
+      expect(process.exitCode).toBe(1);
+      expect(requests.some(({ url }) => url.endsWith('/deployment-workflow-failure'))).toBe(false);
+      const result = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: 'MANAGED_DEPLOY_RECOVERY_STATUS_INVALID',
+          nextAction: expect.stringContaining(`--recover-failed-review ${deployOperationId}`),
+        },
+      });
+    });
+
+    test('rejects source-unknown operation and mismatched explicit --environment before POSTing', async () => {
+      const { requests: sourceRequests } = stubDeployRecovery({
+        unified: unifiedOp('dev', { sourceMode: 'source-unknown' }),
+      });
+      const out1 = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(out1.mock.calls.map(([chunk]) => String(chunk)).join(''))).toMatchObject({
+        ok: false,
+        error: { code: 'RECOVERY_SOURCE_MISMATCH' },
+      });
+      expect(sourceRequests.some(({ url }) => url.endsWith('/deployment-workflow-failure'))).toBe(false);
+
+      process.exitCode = 0;
+      const { requests: envRequests } = stubDeployRecovery({ unified: unifiedOp('dev') });
+      out1.mockClear();
+      await recoverDeploy(['--environment', 'prod']);
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(out1.mock.calls.map(([chunk]) => String(chunk)).join(''))).toMatchObject({
+        ok: false,
+        error: { code: 'RECOVERY_ENVIRONMENT_MISMATCH' },
+      });
+      expect(envRequests.some(({ url }) => url.endsWith('/deployment-workflow-failure'))).toBe(false);
+    });
+
+    test('surfaces CLI_MANAGED_WORKFLOW_FAILURE_LIMIT, sanitized 4xx refusals, and generic 5xx fallbacks', async () => {
+      stubDeployRecovery({
+        postRecovery: jsonResponse(
+          { error: 'CLI_MANAGED_WORKFLOW_FAILURE_LIMIT', message: 'Recovery limit exceeded.' },
+          409,
+        ),
+      });
+      const outLimit = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(outLimit.mock.calls.map(([chunk]) => String(chunk)).join(''))).toMatchObject({
+        ok: false,
+        error: { code: 'CLI_MANAGED_WORKFLOW_FAILURE_LIMIT' },
+      });
+
+      process.exitCode = 0;
+      stubDeployRecovery({
+        postRecovery: jsonResponse(
+          { message: 'Run\u001b[31m active\u200b Bear\u200ber opaque-cli-canary-42\u001b[0m' },
+          409,
+        ),
+      });
+      outLimit.mockClear();
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      const parsed4xx = JSON.parse(outLimit.mock.calls.map(([chunk]) => String(chunk)).join(''));
+      expect(parsed4xx.error.code).toBe('MANAGED_DEPLOY_RECOVERY_REFUSED');
+      expect(parsed4xx.error.message).toContain('Bearer [redacted]');
+      expect(parsed4xx.error.message).not.toContain('opaque-cli-canary-42');
+      expect(parsed4xx.error.message).not.toContain('\u001b');
+      expect(parsed4xx.error.message).not.toContain('\u200b');
+
+      process.exitCode = 0;
+      stubDeployRecovery({
+        postRecovery: new Response('RAW_5XX_INTERNAL_DETAIL', { status: 502 }),
+      });
+      outLimit.mockClear();
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      const raw5xxJson = outLimit.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(JSON.parse(raw5xxJson)).toMatchObject({
+        ok: false,
+        error: { code: 'MANAGED_DEPLOY_RECOVERY_UNAVAILABLE' },
+      });
+      expect(raw5xxJson).not.toContain('RAW_5XX_INTERNAL_DETAIL');
+    });
+
+    test.each([
+      { label: 'non-expired --no-wait', expiresAt: '2099-01-01T00:00:00.000Z', waitArgs: ['--no-wait'], expectedExit: 0 },
+      { label: 'expired --no-wait', expiresAt: '2020-01-01T00:00:00.000Z', waitArgs: ['--no-wait'], expectedExit: 0 },
+    ])('--resume on deploying ($label) points to --recover-failed-deploy without --source', async ({ expiresAt, waitArgs, expectedExit }) => {
+      const identity = stubManagedOperation(unifiedOp('preview')).getMockImplementation()!;
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input);
+        if (url.includes(`/cli-managed-source/operations/${deployOperationId}?`)) {
+          return jsonResponse(sourceOp('deploying', 'preview', { expiresAt }));
+        }
+        return identity(input);
+      }));
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+      await eaiManagedDeployCommand.parseAsync([
+        'planning-portal', '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', TENANT_ID,
+        '--resume', deployOperationId, ...waitArgs, '--format', 'json',
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(expectedExit);
+      const result = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
+      expect(result.status).toBe('deploying');
+      expect(result.nextAction).toContain(`--recover-failed-deploy ${deployOperationId}`);
+      expect(result.nextAction).not.toContain('--source eai-managed --recover-failed-deploy');
+      if (expiresAt.startsWith('2020')) {
+        expect(result.nextAction).toContain('past its expiry');
+      }
+    });
+  });
+
   test('loads original retry authority independently of the source-operation namespace', async () => {
     await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
     const state = { ...customerRetryState({ publicApiUrl: 'https://test-api.ca.myenterprise.ai/public' }), operationId: 'other-customer-operation' };

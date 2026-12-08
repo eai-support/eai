@@ -1,120 +1,66 @@
 import { Command } from "commander";
 import { PlatformAPIClient } from "../lib/api.js";
-import {
-  makeSpinner,
-  normalizeFormat,
-  resolveCommandContext,
-} from "../lib/context.js";
-import {
-  EAI_MANAGED_WORKFLOW_PATH,
-  requireManagedPublicApiUrl,
-} from "../lib/eai-managed-deploy.js";
+import { makeSpinner, normalizeFormat, resolveCommandContext } from "../lib/context.js";
+import { EAI_MANAGED_WORKFLOW_PATH, requireManagedPublicApiUrl } from "../lib/eai-managed-deploy.js";
 import { chooseManagedDeploySource } from "../lib/eai-managed-source.js";
-import {
-  verifyCliGithubIdentity,
-  type CliManagedSourceScope,
-} from "../lib/eai-managed-source-client.js";
+import { verifyCliGithubIdentity, type CliManagedSourceScope } from "../lib/eai-managed-source-client.js";
 import { assertProjectTemplateApproved } from "../lib/eai-managed-template-requirement.js";
 import { startCustomerSource } from "./eai-managed-deploy-customer-source.js";
 import {
-  DEFAULT_TIMEOUT_SECONDS,
-  MANAGED_DEPLOY_ENVIRONMENTS,
-  NEW_SOURCE_OPERATION_ACTION,
-  fail,
-  type ManagedDeployExecutionContext,
-  type ManagedDeployOptions,
+  DEFAULT_TIMEOUT_SECONDS, MANAGED_DEPLOY_ENVIRONMENTS, NEW_SOURCE_OPERATION_ACTION, fail,
+  type ManagedDeployExecutionContext, type ManagedDeployOptions,
 } from "./eai-managed-deploy-contract.js";
-import {
-  startManagedSource,
-  resumeManagedSource,
-} from "./eai-managed-deploy-managed-source.js";
+import { startManagedSource, resumeManagedSource } from "./eai-managed-deploy-managed-source.js";
 import { printFailure } from "./eai-managed-deploy-output.js";
 import { recoverFailedManagedReview } from "./eai-managed-deploy-review-failure.js";
+import { recoverFailedManagedDeploy } from "./eai-managed-deploy-workflow-failure.js";
 import { readUnifiedExactOperation } from "./eai-managed-deploy-operation.js";
-import {
-  resumeCustomerSource,
-  retryCustomerSource,
-} from "./eai-managed-deploy-retry.js";
+import { resumeCustomerSource, retryCustomerSource } from "./eai-managed-deploy-retry.js";
 import { loadManagedRetryAuthority } from "./eai-managed-deploy-recovery.js";
 import {
-  RECOVERY_SOURCE_OPTIONS,
-  requireRecoverySourceOptions,
-  validateManagedDeployInput,
-  validateManagedSourceRepositoryChoice,
+  RECOVERY_SOURCE_OPTIONS, requireRecoverySourceOptions,
+  validateManagedDeployInput, validateManagedSourceRepositoryChoice,
 } from "./eai-managed-deploy-validation.js";
 
-export {
-  managedDeployPollDelayMs,
-  verifyGitHubAccess,
-} from "./eai-managed-deploy-github.js";
+export { managedDeployPollDelayMs, verifyGitHubAccess } from "./eai-managed-deploy-github.js";
 export type { VerifiedGitHubActor } from "./eai-managed-deploy-contract.js";
 
 const TEMPLATE_PREFLIGHT_TIMEOUT_MS = 15_000;
 
 export const eaiManagedDeployCommand = new Command("app")
-  .description(
-    "Deploy local app source through EAI-maintained or customer-owned GitHub to TenantInfra",
-  )
+  .description("Deploy local app source through EAI-maintained or customer-owned GitHub to TenantInfra")
   .argument("<app-key>", "Existing EAI app key")
   .requiredOption("--target <target>", "Hosting target (eai)")
-  .requiredOption(
-    "--tenant-id <id>",
-    "Company tenant that owns the app enrollment",
-  )
-  .option(
-    "--target-tenant-id <id>",
-    "Required exact tenant that receives the deployed runtime",
-  )
+  .requiredOption("--tenant-id <id>", "Company tenant that owns the app enrollment")
+  .option("--target-tenant-id <id>", "Required exact tenant that receives the deployed runtime")
   .option("--repo <owner/name>", "Exact GitHub repository")
-  .option(
-    "--source <source>",
-    "Source ownership (eai-managed|customer-owned); required without an interactive prompt",
-  )
+  .option("--source <source>", "Source ownership (eai-managed|customer-owned); required without an interactive prompt")
   .option(
     "--allow-ignored-file <path>",
     "Upload an exact project-relative Git-ignored source file with --source eai-managed (repeatable)",
     (path, previous: string[]) => [...previous, path],
     [],
   )
-  .option(
-    "--github-link-session <session-id>",
-    "Resume the exact EAI-account GitHub browser verification",
-  )
+  .option("--github-link-session <session-id>", "Resume the exact EAI-account GitHub browser verification")
   .option("--installation-id <id>", "Exact EAI GitHub App installation ID")
   .option("--branch <branch>", "Exact branch to bind and dispatch", "main")
-  .option(
-    "--workflow <path>",
-    "Canonical EAI workflow path",
-    EAI_MANAGED_WORKFLOW_PATH,
-  )
+  .option("--workflow <path>", "Canonical EAI workflow path", EAI_MANAGED_WORKFLOW_PATH)
   .option("--environment <environment>", "Deployment environment", "preview")
   .option("--commit <sha>", "Expected exact 40 character commit SHA")
-  .option(
-    "--resume <operation-id>",
-    "Read and wait for one exact existing operation",
-  )
-  .option(
-    "--retry <operation-id>",
-    "Retry evidence handoff, resume dispatched work, or start an undispatched operation",
-  )
+  .option("--resume <operation-id>", "Read and wait for one exact existing operation")
+  .option("--retry <operation-id>", "Retry evidence handoff, resume dispatched work, or start an undispatched operation")
   .option(
     "--recover-failed-review <operation-id>",
     "Close an EAI-maintained review whose required checks failed so the next publish can open a new review",
   )
   .option(
-    "--wait",
-    "Poll the exact operation until it reaches a terminal status",
-    true,
+    "--recover-failed-deploy <operation-id>",
+    "Close a deploying CLI-managed operation whose post-merge deployment workflow failed so the next publish can proceed",
   )
-  .option(
-    "--no-wait",
-    "Return after dispatch instead of polling the exact operation",
-  )
-  .option(
-    "--timeout <seconds>",
-    "Maximum exact-operation polling time",
-    String(DEFAULT_TIMEOUT_SECONDS),
-  )
+  .option("--workflow-run-id <id>", "Optional GitHub Actions workflow run ID to pin with --recover-failed-deploy")
+  .option("--wait", "Poll the exact operation until it reaches a terminal status", true)
+  .option("--no-wait", "Return after dispatch instead of polling the exact operation")
+  .option("--timeout <seconds>", "Maximum exact-operation polling time", String(DEFAULT_TIMEOUT_SECONDS))
   .option("--format <format>", "Output format (text|json)", "text")
   .option("--json", "Output raw JSON (deprecated, use --format json)", false)
   .addHelpText(
@@ -127,6 +73,7 @@ Examples:
   $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --resume source-unknown-abc123 --wait --format json
   $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --retry source-unknown-abc123 --wait
   $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --recover-failed-review cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --recover-failed-deploy cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 Managed source failures retain public error codes and an already-known operation
 reference. Preserve the original recovery receipt. An unknown error does not
@@ -146,6 +93,8 @@ before starting another publish. Run eai errors explain managed_source_rejected.
         resumeOperationId,
         retryOperationId,
         recoverReviewOperationId,
+        recoverDeployOperationId,
+        workflowRunId,
       } = validateManagedDeployInput(appKeyValue, options);
       const recoveryOperationId = resumeOperationId || retryOperationId;
       const retryAuthority = retryOperationId
@@ -201,6 +150,16 @@ before starting another publish. Run eai errors explain managed_source_rejected.
           execution,
           recoverReviewOperationId,
           command.getOptionValueSource("environment") === "default" ? undefined : options.environment,
+        );
+        return;
+      }
+
+      if (recoverDeployOperationId) {
+        await recoverFailedManagedDeploy(
+          execution,
+          recoverDeployOperationId,
+          command.getOptionValueSource("environment") === "default" ? undefined : options.environment,
+          workflowRunId,
         );
         return;
       }

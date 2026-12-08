@@ -374,6 +374,7 @@
             "tests/unit/eai-managed-source.test.ts",
             "tests/unit/eai-managed-source-client.test.ts",
             "tests/unit/eai-managed-source-review-failure.test.ts",
+            "tests/unit/eai-managed-source-workflow-failure.test.ts",
             "tests/unit/eai-managed-template-requirement.test.ts",
             "tests/unit/platform-approved-template.test.ts",
             "tests/integration/platform-api-client.test.ts",
@@ -588,6 +589,7 @@
             "tests/unit/eai-managed-template-requirement.test.ts",
             "tests/unit/eai-managed-source-client.test.ts",
             "tests/unit/eai-managed-source-review-failure.test.ts",
+            "tests/unit/eai-managed-source-workflow-failure.test.ts",
             "tests/integration/eai-managed-deploy.test.ts"
           ],
           "required_ci_checks": [
@@ -618,6 +620,38 @@
             "tests/integration/init.test.ts",
             "tests/integration/runtime-contract.test.ts",
             "tests/integration/types.test.ts"
+          ],
+          "required_ci_checks": [
+            "ci/eai-cli-tests"
+          ],
+          "required_cross_service_surfaces": [
+            "backend"
+          ],
+          "required_deployed_contracts": []
+        },
+        {
+          "id": "3800-managed-deploy-workflow-recovery",
+          "description": "Post-merge managed deployment workflow recovery: eai deploy app --recover-failed-deploy <operation-id> (with optional --workflow-run-id) validates exact cli-managed-* IDs and mutual exclusivity, reads the exact operation via GET .../cli-managed-source/operations/{operationId}, handles idempotent replay, posts to PublicAPI POST .../cli-managed-source/operations/{operationId}/deployment-workflow-failure, sanitizes 4xx refusals (stripping VT/Cf controls before redaction), keeps 5xx errors generic, fails closed on unverified/mismatched responses, maps CLI_MANAGED_WORKFLOW_FAILURE_LIMIT (including E263), and surfaces --recover-failed-deploy guidance for active locks and deploying --resume outputs.",
+          "owned_paths": [
+            "src/lib/api.ts",
+            "src/lib/eai-managed-source-client-types.ts",
+            "src/lib/eai-managed-source-client.ts",
+            "src/lib/eai-managed-source-workflow-failure-client.ts",
+            "src/lib/eai-managed-template-requirement.ts",
+            "src/lib/error-guidance/catalog-app-recovery.ts",
+            "src/commands/eai-managed-deploy.ts",
+            "src/commands/eai-managed-deploy-contract.ts",
+            "src/commands/eai-managed-deploy-validation.ts",
+            "src/commands/eai-managed-deploy-workflow-failure.ts",
+            "src/commands/eai-managed-deploy-output.ts",
+            "specs/3800-managed-deploy-workflow-recovery.md"
+          ],
+          "required_repo_tests": [
+            "tests/unit/eai-managed-source-workflow-failure.test.ts",
+            "tests/integration/eai-managed-deploy.test.ts",
+            "tests/integration/describe-contract.test.ts",
+            "tests/integration/error-guidance.test.ts",
+            "tests/integration/platform-api-client.test.ts"
           ],
           "required_ci_checks": [
             "ci/eai-cli-tests"

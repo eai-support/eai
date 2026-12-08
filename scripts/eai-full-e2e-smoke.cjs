@@ -417,6 +417,7 @@ const SMOKE_CALLS = {
     'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <target-tenant-id> --resume <operation-id> --wait --format json',
     'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <target-tenant-id> --retry <operation-id> --no-wait --format json',
     'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <runtime-tenant-id> --recover-failed-review <managed-operation-id> --format json',
+    'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <runtime-tenant-id> --recover-failed-deploy <managed-operation-id> --format json',
   ],
   'eai deploy source move': [
     'eai deploy source move <app-key> --tenant-id <tenant-id> --target-tenant-id <runtime-tenant-id> --environment preview --source-operation <cli-managed-operation-id> --no-open --format json',
@@ -567,6 +568,7 @@ const OPTION_DECISIONS = {
   },
   'eai deploy app': {
     '--allow-ignored-file': 'Managed deploy integration tests check explicit file approval before upload and again on retry.',
+    '--workflow-run-id': 'Managed deploy unit and integration tests cover explicit workflow run pinning for --recover-failed-deploy; EAI-maintained recovery omits it by default.',
   },
   'eai deploy source validate': {
     '--allow-ignored-file': 'Managed source fixtures check exact path approval, blocked paths and read-only validation.',

@@ -188,6 +188,9 @@ describe('QA provision and deploy require their declared primary routes', () => 
     }) },
     // Shared prerequisite reads do not prove the Portal handoff or external doctor probes.
     { name: 'exact managed source read', commands: ['eai deploy app'], invoke: client => client.getCliManagedSourceOperation(tenant, appKey, operationId, targetTenant, 'preview') },
+    { name: 'managed deploy workflow failure recovery', commands: ['eai deploy app'], invoke: client => client.recoverCliManagedDeploymentWorkflowFailure(tenant, appKey, operationId, {
+      schemaVersion: 'eai.cli_managed_deployment_workflow_failure_request.v1', targetTenantId: targetTenant, environment: 'preview', githubLinkSessionId: 'owned-link',
+    }) },
     { name: 'exact deployment read', commands: ['eai deploy app'], invoke: client => client.getManagedDeploymentOperation(tenant, appKey, operationId, targetTenant) },
     { name: 'customer source registration', commands: ['eai deploy app'], invoke: client => client.registerSourceUnknownApp(tenant, appKey, { repoOwner: 'controlled', repoName: 'owned', adoptionMode: 'connect-existing' }) },
     { name: 'customer workflow setup', commands: ['eai deploy app'], invoke: client => client.setupSourceUnknownWorkflow(tenant, appKey, { environment: 'preview', targetTenantId: targetTenant }) },
@@ -940,17 +943,28 @@ describe('PlatformAPIClient', () => {
     }
     await client.prepareCliManagedSource('tenant-one', 'my-app', prep)
     await client.getCliManagedSourceOperation('tenant-one', 'my-app', 'operation-one', 'runtime-tenant', 'preview')
+    const workflowFailureReq = {
+      schemaVersion: 'eai.cli_managed_deployment_workflow_failure_request.v1' as const,
+      targetTenantId: 'runtime-tenant',
+      environment: 'preview' as const,
+      githubLinkSessionId: 'link-one',
+      workflowRunId: 123456,
+    }
+    await client.recoverCliManagedDeploymentWorkflowFailure('tenant-one', 'my-app', 'operation-one', workflowFailureReq)
     await client.getManagedDeploymentOperation('tenant-one', 'my-app', 'operation-one', 'runtime-tenant')
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
       ['https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-one/apps/my-app/cli-managed-source/github-link-sessions', 'POST'],
       ['https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-one/apps/my-app/cli-managed-source/github-link-sessions/link-one?targetTenantId=runtime-tenant&environment=preview', 'GET'],
       ['https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-one/apps/my-app/cli-managed-source/preparations', 'POST'],
       ['https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-one/apps/my-app/cli-managed-source/operations/operation-one?targetTenantId=runtime-tenant&environment=preview', 'GET'],
+      ['https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-one/apps/my-app/cli-managed-source/operations/operation-one/deployment-workflow-failure', 'POST'],
       ['https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-one/apps/my-app/managed-deployments/operations/operation-one?targetTenantId=runtime-tenant', 'GET'],
     ])
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(link)
     expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual(prep)
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toEqual(workflowFailureReq)
     expect(fetchMock.mock.calls[2][1]?.headers).toMatchObject({ Authorization: 'Bearer <fixture-access-token>' })
+    expect(fetchMock.mock.calls[4][1]?.headers).toMatchObject({ Authorization: 'Bearer <fixture-access-token>' })
     expect(fetchMock.mock.calls.every(([, init]) => init?.redirect === 'error')).toBe(true)
   })
 
@@ -958,6 +972,12 @@ describe('PlatformAPIClient', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
     const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-one')
     await expect(client.getCliManagedSourceOperation('tenant-one', 'my-app', operationId, 'runtime-tenant', 'preview')).rejects.toThrow('safe opaque path segments')
+    await expect(client.recoverCliManagedDeploymentWorkflowFailure('tenant-one', 'my-app', operationId, {
+      schemaVersion: 'eai.cli_managed_deployment_workflow_failure_request.v1',
+      targetTenantId: 'runtime-tenant',
+      environment: 'preview',
+      githubLinkSessionId: 'link-one',
+    })).rejects.toThrow('safe opaque path segments')
     await expect(client.getManagedDeploymentOperation('tenant-one', 'my-app', operationId, 'runtime-tenant')).rejects.toThrow('safe opaque path segments')
     expect(fetchMock).not.toHaveBeenCalled()
   })

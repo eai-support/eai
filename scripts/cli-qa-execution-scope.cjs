@@ -174,7 +174,8 @@ function primaryTransportMatches(command, observed) {
     if (observed.method !== 'POST') return false;
     return (appSegments.length === 3 && ((appSegments[1] === 'cli-managed-source' && appSegments[2] === 'preparations')
       || (appSegments[1] === 'source-unknown' && ['register', 'workflow-setup', 'deploy'].includes(appSegments[2]))))
-      || (appSegments.length === 4 && appSegments[1] === 'environments' && appSegments[3] === 'runtime-bootstrap');
+      || (appSegments.length === 4 && appSegments[1] === 'environments' && appSegments[3] === 'runtime-bootstrap')
+      || (appSegments.length === 5 && appSegments[1] === 'cli-managed-source' && appSegments[2] === 'operations' && appSegments[4] === 'deployment-workflow-failure');
   }
   if (group === 'verify') return observed.method === 'GET' && (action === 'storage'
     ? path === resources + '/storage' || path === resources + '/storage/doctor'

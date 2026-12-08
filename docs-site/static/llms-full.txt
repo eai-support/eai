@@ -627,6 +627,8 @@ Options:
   --resume <operation-id>                 Read and wait for one exact existing operation
   --retry <operation-id>                  Retry evidence handoff, resume dispatched work, or start an undispatched operation
   --recover-failed-review <operation-id>  Close an EAI-maintained review whose required checks failed so the next publish can open a new review
+  --recover-failed-deploy <operation-id>  Close a deploying CLI-managed operation whose post-merge deployment workflow failed so the next publish can proceed
+  --workflow-run-id <id>                  Optional GitHub Actions workflow run ID to pin with --recover-failed-deploy
   --wait                                  Poll the exact operation until it reaches a terminal status (default: true)
   --no-wait                               Return after dispatch instead of polling the exact operation
   --timeout <seconds>                     Maximum exact-operation polling time (default: "1200")
@@ -641,6 +643,7 @@ Examples:
   $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --resume source-unknown-abc123 --wait --format json
   $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --retry source-unknown-abc123 --wait
   $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --recover-failed-review cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  $ eai deploy app planning-portal --target eai --tenant-id tenant-1 --target-tenant-id tenant-1 --recover-failed-deploy cli-managed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 Managed source failures retain public error codes and an already-known operation
 reference. Preserve the original recovery receipt. An unknown error does not
@@ -3985,7 +3988,7 @@ None.
 
 ### Why This Might Happen
 
-- An active publish, ambiguous predecessor, failed review limit or unavailable provider can stop source preparation.
+- An active publish, ambiguous predecessor, failed review or deployment workflow limit, or unavailable provider can stop source preparation.
 - Unknown failures do not prove that no remote operation was created. Preserve the original output and recovery receipt.
 - Only published error codes and validated template pins are displayed; provider messages are not recovery authority.
 
@@ -3995,12 +3998,12 @@ None.
 
 ### Fixes
 
-- `Contact EAI support with the original operation reference` (read-only) — Resolve an ambiguous predecessor, exhausted review recovery, or unknown publication outcome before starting another publish.
+- `Contact EAI support with the original operation reference` (read-only) — Resolve an ambiguous predecessor, exhausted review or deployment workflow recovery, or unknown publication outcome before starting another publish.
 
 ### Stop Conditions
 
 - The original publication outcome is unknown.
-- The server reports an active publish, ambiguous predecessor or review recovery limit.
+- The server reports an active publish, ambiguous predecessor, or review/deployment workflow recovery limit.
 
 ### Escalation Evidence
 

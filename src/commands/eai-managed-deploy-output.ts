@@ -2,21 +2,12 @@ import { PlatformAPIClient } from "../lib/api.js";
 import { classifyManagedOperationStatus } from "../lib/eai-managed-deploy.js";
 import { ManagedSourceError } from "../lib/eai-managed-source.js";
 import {
-  classifyCliManagedSourceOperation,
-  type CliManagedSourceOperation,
-  type CliManagedSourceScope,
+  classifyCliManagedSourceOperation, parseWorkflowFailure,
+  type CliManagedSourceOperation, type CliManagedSourceScope,
 } from "../lib/eai-managed-source-client.js";
 import * as out from "../lib/output.js";
-import {
-  ManagedDeployFailure,
-  fail,
-  failOperationReadTimeout,
-  isRecord,
-} from "./eai-managed-deploy-contract.js";
-import {
-  pollExactOperation,
-  printOperation,
-} from "./eai-managed-deploy-operation.js";
+import { ManagedDeployFailure, fail, failOperationReadTimeout, isRecord } from "./eai-managed-deploy-contract.js";
+import { pollExactOperation, printOperation } from "./eai-managed-deploy-operation.js";
 
 const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
 const GITHUB_CHECK_URL = /^https:\/\/github\.com\/[\x21-\x7e]{1,400}$/;
@@ -45,25 +36,13 @@ function printManagedSourceFailureDetails(error: unknown): void {
   if (!Array.isArray(error.failedChecks)) return;
   for (const item of error.failedChecks.slice(0, MAX_PRINTED_FAILED_CHECKS)) {
     if (!isRecord(item)) continue;
-    const name =
-      typeof item.name === "string" ? sanitizeText(item.name, 200).trim() : "";
-    const conclusion =
-      typeof item.conclusion === "string"
-        ? sanitizeText(item.conclusion, 40).trim()
-        : "";
-    const candidate =
-      typeof item.htmlUrl === "string"
-        ? sanitizeText(item.htmlUrl, 400).trim()
-        : "";
+    const name = typeof item.name === "string" ? sanitizeText(item.name, 200).trim() : "";
+    const conclusion = typeof item.conclusion === "string" ? sanitizeText(item.conclusion, 40).trim() : "";
+    const candidate = typeof item.htmlUrl === "string" ? sanitizeText(item.htmlUrl, 400).trim() : "";
     const htmlUrl = GITHUB_CHECK_URL.test(candidate) ? candidate : "";
     if (!name && !conclusion && !htmlUrl) continue;
     const summary = [name, conclusion].filter(Boolean).join(": ");
-    const line = htmlUrl
-      ? summary
-        ? `${summary} - ${htmlUrl}`
-        : htmlUrl
-      : summary;
-    out.info(line);
+    out.info(htmlUrl ? (summary ? `${summary} - ${htmlUrl}` : htmlUrl) : summary);
   }
 }
 
@@ -128,17 +107,26 @@ export function printManagedSourceOperation(
   const elapsedSeconds = waitTimeout?.elapsedSeconds ?? 0;
   const scopePrefix = `eai deploy app ${operation.appKey} --target eai --tenant-id ${operation.tenantId} --target-tenant-id ${operation.targetTenantId} --environment ${operation.environment}`;
   const command = `${scopePrefix} --source eai-managed --resume ${operation.operationId} --format json`;
-  const recoverCommand = `${scopePrefix} --recover-failed-review ${operation.operationId} --format json`;
+  const recoverReviewCommand = `${scopePrefix} --recover-failed-review ${operation.operationId} --format json`;
+  const recoverDeployCommand = `${scopePrefix} --recover-failed-deploy ${operation.operationId} --format json`;
+  const expiresAtMs = Date.parse(operation.expiresAt);
+  const deployExpired = Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now();
   const nextAction =
     timedOut && operation.status === "pending_review"
-      ? `Review is still pending after ${elapsedSeconds}s. Resume with: ${command}, or if checks failed recover with: ${recoverCommand}`
-      : timedOut
-        ? `Publication is still ${operation.status} after ${elapsedSeconds}s. Continue observing the exact platform operation with: ${command}`
-        : operation.status === "pending_review"
-          ? `EAI must complete the bot PR checks and merge before deployment. Resume the exact operation with: ${command}`
-          : classification === "failed" || classification === "incomplete"
-            ? `Ask EAI to repair the reported publication or missing deployment evidence. Read its exact status with: ${command}`
-            : `Continue observing the exact platform operation with: ${command}`;
+      ? `Review is still pending after ${elapsedSeconds}s. Resume with: ${command}, or if checks failed recover with: ${recoverReviewCommand}`
+      : timedOut && operation.status === "deploying"
+        ? `Deployment is still deploying after ${elapsedSeconds}s. Continue observing with: ${command}, or if the post-merge deployment workflow failed recover with: ${recoverDeployCommand}`
+        : timedOut
+          ? `Publication is still ${operation.status} after ${elapsedSeconds}s. Continue observing the exact platform operation with: ${command}`
+          : operation.status === "pending_review"
+            ? `EAI must complete the bot PR checks and merge before deployment. Resume the exact operation with: ${command}`
+            : operation.status === "deploying"
+              ? deployExpired
+                ? `Deployment operation ${operation.operationId} is still deploying past its expiry (${operation.expiresAt}). Continue observing with: ${command}, or if the post-merge deployment workflow failed recover with: ${recoverDeployCommand}`
+                : `Continue observing the exact platform operation with: ${command}, or if the post-merge deployment workflow failed recover with: ${recoverDeployCommand}`
+              : classification === "failed" || classification === "incomplete"
+                ? `Ask EAI to repair the reported publication or missing deployment evidence. Read its exact status with: ${command}`
+                : `Continue observing the exact platform operation with: ${command}`;
   const result = {
     tenantId: operation.tenantId,
     targetTenantId: operation.targetTenantId,
@@ -149,6 +137,9 @@ export function printManagedSourceOperation(
     status: operation.status,
     publicationStatus: operation.status,
     error: operation.error,
+    ...(operation.workflowFailure
+      ? { workflowFailure: operation.workflowFailure }
+      : {}),
     classification,
     ...(timedOut ? { timedOut: true, waitElapsedSeconds: elapsedSeconds } : {}),
     templateCommitSha: operation.templateCommitSha,
@@ -177,30 +168,21 @@ export function printManagedSourceOperation(
   if (format === "json") out.json(result);
   else {
     if (timedOut) {
-      out.warn(
-        `Timed out waiting for EAI-maintained publication ${operation.operationId} after ${elapsedSeconds}s (status: ${result.status}).`,
-      );
+      out.warn(`Timed out waiting for EAI-maintained publication ${operation.operationId} after ${elapsedSeconds}s (status: ${result.status}).`);
     } else if (operation.status === "failed") {
-      out.error(
-        `EAI-maintained publication ${operation.operationId}: ${result.status}`,
-      );
+      out.error(`EAI-maintained publication ${operation.operationId}: ${result.status}`);
     } else {
-      out.info(
-        `EAI-maintained publication ${operation.operationId}: ${result.status}`,
-      );
+      out.info(`EAI-maintained publication ${operation.operationId}: ${result.status}`);
     }
     if (operation.status === "failed") {
       printManagedSourceFailureDetails(operation.error);
+      const workflowFailure = parseWorkflowFailure(operation.workflowFailure);
+      if (workflowFailure) out.info(`Workflow run: ${workflowFailure.workflowRunId} (attempts: ${workflowFailure.runAttemptCount})`);
     }
     if (result.activeUrl) out.info(`URL: ${result.activeUrl}`);
     out.info(nextAction);
   }
-  if (
-    classification === "failed" ||
-    classification === "incomplete" ||
-    timedOut
-  )
-    process.exitCode = 1;
+  if (classification === "failed" || classification === "incomplete" || timedOut) process.exitCode = 1;
 }
 
 export async function printManagedSourceCompletion(

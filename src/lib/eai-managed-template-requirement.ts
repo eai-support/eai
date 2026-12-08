@@ -22,13 +22,25 @@ export const MAX_TEMPLATE_RESPONSE_BYTES = 8_192;
 export const MAX_PROJECT_MANIFEST_BYTES = 64 * 1024;
 const SOURCE_CONFLICT_GUIDANCE: Readonly<Record<string, string>> = {
   CLI_MANAGED_SOURCE_OPERATION_ACTIVE:
-    "An earlier EAI-maintained publish for this app is still active. Check it with --resume <operation-id>; if its EAI review checks failed, run --recover-failed-review <operation-id>. Find the original operation ID in the earlier output or ~/.eai/managed-deployments.",
+    "An earlier EAI-maintained publish for this app is still active. Check it with --resume <operation-id>; if its EAI review checks failed, run --recover-failed-review <operation-id>; if its post-merge deployment workflow failed while deploying, run --recover-failed-deploy <operation-id>. Find the original operation ID in the earlier output or ~/.eai/managed-deployments.",
   CLI_MANAGED_SOURCE_PREDECESSOR_AMBIGUOUS:
     "More than one earlier failed EAI publish could be continued. Contact EAI support with the app key and original operation reference before publishing again.",
   CLI_MANAGED_REVIEW_FAILURE_LIMIT:
     "This app has reached the limit of failed EAI reviews that can be recovered automatically. Contact EAI support with the app key and original operation reference.",
+  CLI_MANAGED_WORKFLOW_FAILURE_LIMIT:
+    "This app has reached the limit of failed deployment workflows that can be recovered automatically. Contact EAI support with the app key and original operation reference.",
 };
 const PUBLIC_SOURCE_CODES = new Set([TEMPLATE_VERSION_NOT_APPROVED, ...Object.keys(SOURCE_CONFLICT_GUIDANCE)]);
+
+/** Resolve an allowlisted safe 409 managed-source conflict code to its fixed public guidance. */
+export function sourceConflictGuidance(
+  value: unknown,
+): { readonly code: string; readonly message: string } | undefined {
+  if (typeof value !== "string" || !Object.hasOwn(SOURCE_CONFLICT_GUIDANCE, value)) {
+    return undefined;
+  }
+  return { code: value, message: SOURCE_CONFLICT_GUIDANCE[value] };
+}
 const require = createRequire(import.meta.url);
 
 /** The exact pins compared by AdminAPI; versions are display labels only. */
