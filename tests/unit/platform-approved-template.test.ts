@@ -28,7 +28,7 @@ const expectation = readJson<{
   environments: Record<string, ApprovedTemplate>;
 }>('.eai/platform-approved-app-template.json');
 
-const HOSTED_REGIONS = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-gwc'];
+const HOSTED_REGIONS = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-swc'];
 const INFRA_SOT_FILES = HOSTED_REGIONS.map(name => `config/app-config/${name}.json`);
 const { unapprovedTemplateRegions } = createRequire(import.meta.url)('../../scripts/verify-platform-approved-template.cjs') as {
   unapprovedTemplateRegions: (template: ApprovedTemplate, record: typeof expectation) => string[];
@@ -70,13 +70,16 @@ describe('template approval before CLI publication', () => {
     expect(unapprovedTemplateRegions(bundled, releaseEvidence)).toEqual([]);
   });
 
-  test('requires Sweden TEST approval even when retired Germany TEST is recorded', () => {
+  test.each([
+    { label: 'TEST', active: 'test-swc', retired: 'test-gwc' },
+    { label: 'PROD', active: 'prod-swc', retired: 'prod-gwc' },
+  ])('requires Sweden $label approval even when retired Germany $label is recorded', ({ active, retired }) => {
     const candidate = {
       ...releaseEvidence,
-      environments: { ...releaseEvidence.environments, 'test-gwc': bundled },
-      bundledTemplateEnvironments: HOSTED_REGIONS.map(region => region === 'test-swc' ? 'test-gwc' : region),
+      environments: { ...releaseEvidence.environments, [retired]: bundled },
+      bundledTemplateEnvironments: HOSTED_REGIONS.map(region => region === active ? retired : region),
     };
-    expect(unapprovedTemplateRegions(bundled, candidate)).toEqual(['test-swc']);
+    expect(unapprovedTemplateRegions(bundled, candidate)).toEqual([active]);
   });
 
   test.each(HOSTED_REGIONS)('requires verified approval in %s', region => {
@@ -93,8 +96,8 @@ describe('template approval before CLI publication', () => {
   ])('requires the exact bundled version and commit in each region (%j)', pin => {
     const candidate = {
       ...releaseEvidence,
-      environments: { ...releaseEvidence.environments, 'prod-gwc': pin },
+      environments: { ...releaseEvidence.environments, 'prod-swc': pin },
     };
-    expect(unapprovedTemplateRegions(bundled, candidate)).toEqual(['prod-gwc']);
+    expect(unapprovedTemplateRegions(bundled, candidate)).toEqual(['prod-swc']);
   });
 });
