@@ -1,15 +1,158 @@
+import {
+  PlatformAPIClient,
+  isManagedPublicRequestTimeout,
+  readManagedPublicResponseTextBounded,
+  type ManagedDeploymentOperationResponse,
+} from "../lib/api.js";
 import type { CliManagedSourceScope } from "../lib/eai-managed-source-client-types.js";
 import {
   recoverFailedCliManagedDeploymentWorkflow,
+  sanitizeWorkflowFailureServerText,
   type ManagedDeployWorkflowFailureResult,
 } from "../lib/eai-managed-source-workflow-failure-client.js";
 import * as out from "../lib/output.js";
 import {
   MANAGED_DEPLOY_ENVIRONMENTS,
+  apiMessage,
   fail,
+  failOperationReadTimeout,
+  isRecord,
   type ManagedDeployExecutionContext,
 } from "./eai-managed-deploy-contract.js";
-import { readUnifiedExactOperation } from "./eai-managed-deploy-operation.js";
+
+const MAX_UNIFIED_ERROR_RESPONSE_BYTES = 32 * 1024;
+const MAX_UNIFIED_OPERATION_RESPONSE_BYTES = 256 * 1024;
+
+async function readUnifiedOperationForWorkflowRecovery(
+  client: PlatformAPIClient,
+  tenantId: string,
+  targetTenantId: string,
+  appKey: string,
+  operationId: string,
+  sensitiveValues: readonly string[],
+  timeoutMs: number,
+): Promise<ManagedDeploymentOperationResponse> {
+  let response: Response;
+  try {
+    response = await client.getManagedDeploymentOperation(
+      tenantId,
+      appKey,
+      operationId,
+      targetTenantId,
+      timeoutMs,
+    );
+  } catch (error) {
+    if (isManagedPublicRequestTimeout(error)) {
+      failOperationReadTimeout(
+        operationId,
+        `The exact operation ${operationId} did not complete its bounded HTTP read.`,
+      );
+    }
+    throw error;
+  }
+
+  if (!response.ok) {
+    if (response.status >= 400 && response.status < 500) {
+      let body: string | undefined;
+      try {
+        body = await readManagedPublicResponseTextBounded(
+          response,
+          MAX_UNIFIED_ERROR_RESPONSE_BYTES,
+        );
+      } catch (error) {
+        if (isManagedPublicRequestTimeout(error)) {
+          failOperationReadTimeout(
+            operationId,
+            `The exact operation ${operationId} did not complete its bounded HTTP read.`,
+          );
+        }
+        body = undefined;
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        const value: unknown = body ? JSON.parse(body) : undefined;
+        if (isRecord(value)) parsed = value;
+      } catch {
+        // Non-JSON 4xx bodies fall back to fixed guidance below.
+      }
+      const rawMessage = apiMessage(parsed, "");
+      const sanitized = rawMessage
+        ? sanitizeWorkflowFailureServerText(rawMessage, 400, sensitiveValues)
+        : "";
+      const nextAction =
+        response.status === 401
+          ? "Run `eai login`, confirm the account with `eai whoami`, then retry."
+          : `Confirm ${operationId} belongs to tenant ${tenantId} and app ${appKey}, then retry with --resume.`;
+      fail(
+        "SOURCE_OPERATION_READ_FAILED",
+        sanitized || `Could not read operation ${operationId} (HTTP ${response.status}).`,
+        nextAction,
+      );
+    }
+    await response.body?.cancel().catch(() => undefined);
+    fail(
+      "SOURCE_OPERATION_READ_FAILED",
+      `Could not read operation ${operationId} (HTTP ${response.status}).`,
+      `Run --recover-failed-deploy ${operationId} again once the platform is available; it is safe to repeat.`,
+    );
+  }
+
+  let raw: string | undefined;
+  try {
+    raw = await readManagedPublicResponseTextBounded(
+      response,
+      MAX_UNIFIED_OPERATION_RESPONSE_BYTES,
+    );
+  } catch (error) {
+    if (isManagedPublicRequestTimeout(error)) {
+      failOperationReadTimeout(
+        operationId,
+        `The exact operation ${operationId} did not complete its bounded HTTP read.`,
+      );
+    }
+    throw error;
+  }
+  let payload: Record<string, unknown> | undefined;
+  try {
+    const value: unknown = raw ? JSON.parse(raw) : undefined;
+    if (isRecord(value)) payload = value;
+  } catch {
+    payload = undefined;
+  }
+  if (!payload) {
+    fail(
+      "SOURCE_OPERATION_READ_FAILED",
+      `PublicAPI returned an invalid operation payload for ${operationId}.`,
+      `Confirm ${operationId} belongs to tenant ${tenantId} and app ${appKey}, then retry with --resume.`,
+    );
+  }
+  if (
+    payload.operationId !== operationId ||
+    payload.appKey !== appKey ||
+    payload.appScopeTenantId !== tenantId ||
+    !["source-unknown", "eai-cli-generated"].includes(String(payload.sourceMode))
+  ) {
+    fail(
+      "SOURCE_OPERATION_BINDING_MISMATCH",
+      "PublicAPI returned an operation with a different source, tenant, app, or operation ID.",
+      "Stop and escalate with the PublicAPI request ID.",
+    );
+  }
+  if (payload.targetTenantId !== targetTenantId) {
+    const returnedTarget =
+      sanitizeWorkflowFailureServerText(
+        String(payload.targetTenantId || ""),
+        128,
+        sensitiveValues,
+      ) || "<missing>";
+    fail(
+      "SOURCE_OPERATION_TARGET_MISMATCH",
+      `PublicAPI returned target tenant ${returnedTarget} instead of ${targetTenantId}.`,
+      "Use the exact target tenant recorded by the source operation; do not retry against another tenant.",
+    );
+  }
+  return payload as unknown as ManagedDeploymentOperationResponse;
+}
 
 function publishAgainCommand(
   execution: ManagedDeployExecutionContext,
@@ -70,12 +213,18 @@ export async function recoverFailedManagedDeploy(
 ): Promise<void> {
   const { client, context, managedScope, appKey, targetTenantId, timeoutSeconds, spinner } =
     execution;
-  const operation = await readUnifiedExactOperation(
+  const sensitiveValues = [
+    context.tokens.accessToken,
+    context.tokens.refreshToken,
+  ].filter((value): value is string => Boolean(value));
+  const operation = await readUnifiedOperationForWorkflowRecovery(
     client,
     context.tenantId,
     targetTenantId,
     appKey,
     operationId,
+    sensitiveValues,
+    timeoutSeconds * 1_000,
   );
   if (operation.sourceMode !== "eai-cli-generated") {
     fail(
@@ -114,6 +263,7 @@ export async function recoverFailedManagedDeploy(
     {
       workflowRunId,
       timeoutMs: timeoutSeconds * 1_000,
+      sensitiveValues,
     },
   );
   spinner?.stop();

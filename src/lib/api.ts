@@ -2384,7 +2384,7 @@ export class PlatformAPIClient {
       `${this.cliManagedSourcePath(tenantId, appKey, operationId)}/operations/${encodeURIComponent(operationId)}/deployment-workflow-failure`,
       'POST',
       data,
-      { timeoutMs },
+      { timeoutMs, ceilingMs: MANAGED_SOURCE_UPLOAD_TIMEOUT_MS },
     );
   }
 

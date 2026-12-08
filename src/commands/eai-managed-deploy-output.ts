@@ -2,7 +2,7 @@ import { PlatformAPIClient } from "../lib/api.js";
 import { classifyManagedOperationStatus } from "../lib/eai-managed-deploy.js";
 import { ManagedSourceError } from "../lib/eai-managed-source.js";
 import {
-  classifyCliManagedSourceOperation, parseWorkflowFailure,
+  classifyCliManagedSourceOperation, isStrictIso8601Timestamp, parseWorkflowFailure,
   type CliManagedSourceOperation, type CliManagedSourceScope,
 } from "../lib/eai-managed-source-client.js";
 import * as out from "../lib/output.js";
@@ -108,9 +108,15 @@ export function printManagedSourceOperation(
   const scopePrefix = `eai deploy app ${operation.appKey} --target eai --tenant-id ${operation.tenantId} --target-tenant-id ${operation.targetTenantId} --environment ${operation.environment}`;
   const command = `${scopePrefix} --source eai-managed --resume ${operation.operationId} --format json`;
   const recoverReviewCommand = `${scopePrefix} --recover-failed-review ${operation.operationId} --format json`;
-  const recoverDeployCommand = `${scopePrefix} --recover-failed-deploy ${operation.operationId} --format json`;
-  const expiresAtMs = Date.parse(operation.expiresAt);
-  const deployExpired = Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now();
+  const recoverDeployCommand =
+    operation.repositoryAuthority === "customer-owned"
+      ? `${scopePrefix} --recover-failed-deploy ${operation.operationId} --workflow-run-id <run-id> --format json`
+      : `${scopePrefix} --recover-failed-deploy ${operation.operationId} --format json`;
+  const validExpiresAt = isStrictIso8601Timestamp(operation.expiresAt);
+  const expiresAtMs = validExpiresAt ? Date.parse(operation.expiresAt) : Number.NaN;
+  const deployExpired = validExpiresAt && expiresAtMs <= Date.now();
+  const formattedExpiresAt = validExpiresAt ? new Date(expiresAtMs).toISOString() : "";
+  const workflowFailure = parseWorkflowFailure(operation.workflowFailure);
   const nextAction =
     timedOut && operation.status === "pending_review"
       ? `Review is still pending after ${elapsedSeconds}s. Resume with: ${command}, or if checks failed recover with: ${recoverReviewCommand}`
@@ -122,7 +128,7 @@ export function printManagedSourceOperation(
             ? `EAI must complete the bot PR checks and merge before deployment. Resume the exact operation with: ${command}`
             : operation.status === "deploying"
               ? deployExpired
-                ? `Deployment operation ${operation.operationId} is still deploying past its expiry (${operation.expiresAt}). Continue observing with: ${command}, or if the post-merge deployment workflow failed recover with: ${recoverDeployCommand}`
+                ? `Deployment operation ${operation.operationId} is still deploying past its expiry (${formattedExpiresAt}). Continue observing with: ${command}, or if the post-merge deployment workflow failed recover with: ${recoverDeployCommand}`
                 : `Continue observing the exact platform operation with: ${command}, or if the post-merge deployment workflow failed recover with: ${recoverDeployCommand}`
               : classification === "failed" || classification === "incomplete"
                 ? `Ask EAI to repair the reported publication or missing deployment evidence. Read its exact status with: ${command}`
@@ -137,9 +143,7 @@ export function printManagedSourceOperation(
     status: operation.status,
     publicationStatus: operation.status,
     error: operation.error,
-    ...(operation.workflowFailure
-      ? { workflowFailure: operation.workflowFailure }
-      : {}),
+    ...(workflowFailure ? { workflowFailure } : {}),
     classification,
     ...(timedOut ? { timedOut: true, waitElapsedSeconds: elapsedSeconds } : {}),
     templateCommitSha: operation.templateCommitSha,
@@ -176,7 +180,6 @@ export function printManagedSourceOperation(
     }
     if (operation.status === "failed") {
       printManagedSourceFailureDetails(operation.error);
-      const workflowFailure = parseWorkflowFailure(operation.workflowFailure);
       if (workflowFailure) out.info(`Workflow run: ${workflowFailure.workflowRunId} (attempts: ${workflowFailure.runAttemptCount})`);
     }
     if (result.activeUrl) out.info(`URL: ${result.activeUrl}`);

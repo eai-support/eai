@@ -26,6 +26,7 @@ export {
   DEPLOYMENT_WORKFLOW_FAILURE_CODE,
   WORKFLOW_FAILURE_REQUEST_SCHEMA_VERSION,
   WORKFLOW_FAILURE_SCHEMA_VERSION,
+  isStrictIso8601Timestamp,
   parseWorkflowFailure,
   recoverFailedCliManagedDeploymentWorkflow,
   sanitizeWorkflowFailureServerText,

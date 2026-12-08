@@ -1500,6 +1500,78 @@ describe('eai deploy app --target eai', () => {
       expect(raw5xxJson).not.toContain('RAW_5XX_INTERNAL_DETAIL');
     });
 
+    test('sanitizes 409 VT/Bearer/session-token bodies and genericizes 502 stack traces on initial unified GET', async () => {
+      const identity = stubManagedOperation().getMockImplementation()!;
+      const activeTokenSplit = '<fixture-access-\u200btoken>';
+      const refreshTokenSplit = '<fixture-refresh-\u200btoken>';
+
+      // 1. 502 raw stack trace from initial unified operation GET is genericized cleanly.
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input);
+        if (url.includes(`/managed-deployments/operations/${deployOperationId}`)) {
+          return new Response('<html>502 Bad Gateway Traceback: INTERNAL_UNIFIED_STACK_TRACE</html>', { status: 502 });
+        }
+        return identity(input);
+      }));
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      const raw502 = output.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(JSON.parse(raw502)).toMatchObject({
+        ok: false,
+        error: {
+          code: 'SOURCE_OPERATION_READ_FAILED',
+          message: expect.stringContaining('HTTP 502'),
+        },
+      });
+      expect(raw502).not.toContain('INTERNAL_UNIFIED_STACK_TRACE');
+      expect(raw502).not.toContain('<html>');
+
+      // 2. 409 VT/Bearer and obfuscated active session tokens from initial unified GET are sanitized.
+      process.exitCode = 0;
+      output.mockClear();
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input);
+        if (url.includes(`/managed-deployments/operations/${deployOperationId}`)) {
+          return jsonResponse(
+            {
+              message: `Conflict\u001b[31m Bear\u200ber\vopaque-unified-canary and ${activeTokenSplit} and ${refreshTokenSplit}\u001b[0m`,
+            },
+            409,
+          );
+        }
+        return identity(input);
+      }));
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      const parsed409 = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
+      expect(parsed409.error.code).toBe('SOURCE_OPERATION_READ_FAILED');
+      expect(parsed409.error.message).toContain('Bearer [redacted]');
+      expect(parsed409.error.message).toContain('[redacted]');
+      expect(parsed409.error.message).not.toContain('opaque-unified-canary');
+      expect(parsed409.error.message).not.toContain('<fixture-access-token>');
+      expect(parsed409.error.message).not.toContain('<fixture-refresh-token>');
+      expect(parsed409.error.message).not.toContain('\u001b');
+      expect(parsed409.error.message).not.toContain('\u200b');
+
+      // 3. Obfuscated active session token in POST 409 refusal is also redacted via forwarded sensitiveValues.
+      process.exitCode = 0;
+      output.mockClear();
+      stubDeployRecovery({
+        postRecovery: jsonResponse(
+          { message: `Refused ${activeTokenSplit} and Bearer\vopaque-post-canary` },
+          409,
+        ),
+      });
+      await recoverDeploy();
+      expect(process.exitCode).toBe(1);
+      const post409 = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
+      expect(post409.error.code).toBe('MANAGED_DEPLOY_RECOVERY_REFUSED');
+      expect(post409.error.message).toBe('Refused [redacted] and Bearer [redacted]');
+      expect(post409.error.message).not.toContain('<fixture-access-token>');
+      expect(post409.error.message).not.toContain('opaque-post-canary');
+    });
+
     test.each([
       { label: 'non-expired --no-wait', expiresAt: '2099-01-01T00:00:00.000Z', waitArgs: ['--no-wait'], expectedExit: 0 },
       { label: 'expired --no-wait', expiresAt: '2020-01-01T00:00:00.000Z', waitArgs: ['--no-wait'], expectedExit: 0 },

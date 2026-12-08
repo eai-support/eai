@@ -813,6 +813,27 @@ describe('PlatformAPIClient', () => {
     ])
   })
 
+  test('gives deployment workflow failure recovery the 180s ceiling while preserving tighter budgets', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'))
+    const body = {
+      schemaVersion: 'eai.cli_managed_deployment_workflow_failure_request.v1' as const,
+      targetTenantId: 'runtime-tenant',
+      environment: 'preview' as const,
+      githubLinkSessionId: 'link-one',
+    }
+    const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-one')
+    const wide = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-one', { managedRequestTimeoutMs: 1_200_000 })
+    const tight = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-one', { managedRequestTimeoutMs: 45_000 })
+    await client.recoverCliManagedDeploymentWorkflowFailure('tenant-one', 'my-app', 'operation-one', body)
+    await wide.recoverCliManagedDeploymentWorkflowFailure('tenant-one', 'my-app', 'operation-one', body, 1_200_000)
+    await client.recoverCliManagedDeploymentWorkflowFailure('tenant-one', 'my-app', 'operation-one', body, 50)
+    await tight.recoverCliManagedDeploymentWorkflowFailure('tenant-one', 'my-app', 'operation-one', body, 120_000)
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([
+      MANAGED_SOURCE_UPLOAD_TIMEOUT_MS, MANAGED_SOURCE_UPLOAD_TIMEOUT_MS, 50, 45_000,
+    ])
+  })
+
   test.each([0, -1, Infinity, NaN, 0.5])('rejects invalid managed HTTP budget %s before credentials or fetch', async timeoutMs => {
     const token = vi.mocked(getAccessToken)
     token.mockClear()

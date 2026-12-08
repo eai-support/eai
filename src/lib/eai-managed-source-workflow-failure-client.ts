@@ -26,9 +26,65 @@ export const WORKFLOW_FAILURE_SCHEMA_VERSION =
 
 const GITHUB_LINK_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const RECEIPT_SHA256 = /^(?:sha256:)?[a-f0-9]{64}$/;
+const STRICT_ISO_8601_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const MAX_RECOVERY_RESPONSE_BYTES = 32 * 1024;
 const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
 const C1_CSI_SEQUENCE = /\u009b[0-?]*[ -/]*[@-~]/g;
+
+const WORKFLOW_FAILURE_REFUSAL_GUIDANCE: Readonly<
+  Record<
+    string,
+    {
+      readonly message: string;
+      readonly nextAction: (operationId: string) => string;
+    }
+  >
+> = {
+  CLI_MANAGED_WORKFLOW_FAILURE_MISMATCH: {
+    message:
+      "The deployment workflow failure details did not match the recorded operation or GitHub workflow run.",
+    nextAction: (operationId) =>
+      `Preserve operation ${operationId} and inspect it with --resume ${operationId} before retrying recovery.`,
+  },
+  CLI_MANAGED_WORKFLOW_FAILURE_AUTHORITY_MISMATCH: {
+    message:
+      "The operation's repository authority did not match the deployment workflow recovery request.",
+    nextAction: (operationId) =>
+      `Inspect operation ${operationId} with --resume ${operationId} and verify whether --workflow-run-id is required for this repository.`,
+  },
+  CLI_MANAGED_WORKFLOW_FAILURE_FORBIDDEN: {
+    message:
+      "Your signed-in account is not authorized to recover this failed deployment workflow.",
+    nextAction: () =>
+      "Sign in as the original EAI actor or a tenant administrator, confirm with `eai whoami`, then retry.",
+  },
+  CLI_MANAGED_WORKFLOW_FAILURE_USER_REQUIRED: {
+    message:
+      "An authenticated EAI user session is required to recover a failed deployment workflow.",
+    nextAction: () =>
+      "Run `eai login` with a user account, confirm with `eai whoami`, then retry.",
+  },
+};
+
+function workflowFailureRefusalGuidance(
+  value: unknown,
+):
+  | {
+      readonly code: string;
+      readonly message: string;
+      readonly nextAction: (operationId: string) => string;
+    }
+  | undefined {
+  if (
+    typeof value !== "string" ||
+    !Object.hasOwn(WORKFLOW_FAILURE_REFUSAL_GUIDANCE, value)
+  ) {
+    return undefined;
+  }
+  const entry = WORKFLOW_FAILURE_REFUSAL_GUIDANCE[value];
+  return { code: value, message: entry.message, nextAction: entry.nextAction };
+}
 
 export interface ManagedDeployWorkflowFailureResult {
   readonly operationId: string;
@@ -46,10 +102,20 @@ export interface ManagedDeployWorkflowFailureResult {
 export interface RecoverFailedDeployWorkflowOptions {
   readonly workflowRunId?: number;
   readonly timeoutMs?: number;
+  readonly sensitiveValues?: readonly string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Validate a strict timezone-aware ISO-8601 timestamp (rejecting RFC 2822 comments). */
+export function isStrictIso8601Timestamp(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    STRICT_ISO_8601_TIMESTAMP.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
 }
 
 /**
@@ -59,14 +125,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function sanitizeWorkflowFailureServerText(
   raw: string,
   maxLength = 400,
+  sensitiveValues: readonly string[] = [],
 ): string {
   const normalized = stripVTControlCharacters(raw.replace(C1_CSI_SEQUENCE, ""))
-    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\r\n\t\v\f]+/g, " ")
     .replace(CONTROL_CHARACTERS, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!normalized) return "";
-  return redactSupportText(normalized)
+  return redactSupportText(normalized, sensitiveValues)
     .replace(CONTROL_CHARACTERS, "")
     .trim()
     .slice(0, maxLength);
@@ -87,8 +154,7 @@ export function parseWorkflowFailure(
     typeof value.runAttemptCount !== "number" ||
     !Number.isSafeInteger(value.runAttemptCount) ||
     value.runAttemptCount < 1 ||
-    typeof value.recordedAt !== "string" ||
-    !Number.isFinite(Date.parse(value.recordedAt))
+    !isStrictIso8601Timestamp(value.recordedAt)
   ) {
     return undefined;
   }
@@ -112,11 +178,40 @@ function uncertainDeployRecovery(operationId: string): ManagedSourceError {
   );
 }
 
+function workflowRunIdMismatchError(
+  operationId: string,
+  recordedWorkflowRunId: number,
+  requestedWorkflowRunId: number,
+  repositoryAuthority: "eai-managed" | "customer-owned",
+  alreadyRecovered: boolean,
+): ManagedSourceError {
+  const nextAction =
+    repositoryAuthority === "customer-owned"
+      ? `Inspect operation ${operationId} with --resume ${operationId} or pass --workflow-run-id ${recordedWorkflowRunId} to confirm the recorded run.`
+      : `Inspect operation ${operationId} with --resume ${operationId} or omit --workflow-run-id to confirm the recorded run.`;
+  return new ManagedSourceError(
+    alreadyRecovered
+      ? "MANAGED_DEPLOY_RECOVERY_REFUSED"
+      : "MANAGED_DEPLOY_RECOVERY_UNCERTAIN",
+    `Operation ${operationId} recorded failed workflow run ${recordedWorkflowRunId}, which does not match requested --workflow-run-id ${requestedWorkflowRunId}.`,
+    {
+      nextAction,
+      details: {
+        operationId,
+        recordedWorkflowRunId,
+        requestedWorkflowRunId,
+      },
+    },
+  );
+}
+
 function requireConfirmedWorkflowFailure(
   operation: CliManagedSourceOperation,
   operationId: string,
   expectedWorkflowRunId: number | undefined,
   alreadyRecovered: boolean,
+  sensitiveValues: readonly string[] = [],
+  expectedExisting?: CliManagedDeploymentWorkflowFailure,
 ): ManagedDeployWorkflowFailureResult {
   const workflowFailure = parseWorkflowFailure(operation.workflowFailure);
   const errorRecord = isRecord(operation.error) ? operation.error : undefined;
@@ -130,32 +225,37 @@ function requireConfirmedWorkflowFailure(
     throw uncertainDeployRecovery(operationId);
   }
   if (
+    expectedExisting &&
+    (workflowFailure.receiptSha256 !== expectedExisting.receiptSha256 ||
+      workflowFailure.workflowRunId !== expectedExisting.workflowRunId)
+  ) {
+    throw uncertainDeployRecovery(operationId);
+  }
+  const repositoryAuthority = operation.repositoryAuthority ?? "eai-managed";
+  if (
     expectedWorkflowRunId !== undefined &&
     workflowFailure.workflowRunId !== expectedWorkflowRunId
   ) {
-    throw new ManagedSourceError(
-      alreadyRecovered
-        ? "MANAGED_DEPLOY_RECOVERY_REFUSED"
-        : "MANAGED_DEPLOY_RECOVERY_UNCERTAIN",
-      `Operation ${operationId} recorded failed workflow run ${workflowFailure.workflowRunId}, which does not match requested --workflow-run-id ${expectedWorkflowRunId}.`,
-      {
-        nextAction: `Inspect operation ${operationId} with --resume ${operationId} or omit --workflow-run-id to confirm the recorded run.`,
-        details: {
-          operationId,
-          recordedWorkflowRunId: workflowFailure.workflowRunId,
-          requestedWorkflowRunId: expectedWorkflowRunId,
-        },
-      },
+    throw workflowRunIdMismatchError(
+      operationId,
+      workflowFailure.workflowRunId,
+      expectedWorkflowRunId,
+      repositoryAuthority,
+      false,
     );
   }
   const message =
     typeof errorRecord.message === "string"
-      ? sanitizeWorkflowFailureServerText(errorRecord.message)
+      ? sanitizeWorkflowFailureServerText(
+          errorRecord.message,
+          400,
+          sensitiveValues,
+        )
       : "";
   return {
     operationId,
     status: "failed",
-    repositoryAuthority: operation.repositoryAuthority ?? "eai-managed",
+    repositoryAuthority,
     error: {
       code: DEPLOYMENT_WORKFLOW_FAILURE_CODE,
       message: message || "The post-merge deployment workflow failed.",
@@ -169,6 +269,13 @@ function requireConfirmedWorkflowFailure(
 function scopeCommandPrefix(scope: CliManagedSourceScope): string {
   return (
     `eai deploy app ${scope.appKey} --target eai --tenant-id ${scope.tenantId} ` +
+    `--target-tenant-id ${scope.targetTenantId} --environment ${scope.environment}`
+  );
+}
+
+function customerAuthorizeCommand(scope: CliManagedSourceScope): string {
+  return (
+    `eai deploy source authorize-commit ${scope.appKey} --tenant-id ${scope.tenantId} ` +
     `--target-tenant-id ${scope.targetTenantId} --environment ${scope.environment}`
   );
 }
@@ -219,32 +326,47 @@ export async function recoverFailedCliManagedDeploymentWorkflow(
     { operationId },
   );
 
+  const repositoryAuthority = operation.repositoryAuthority ?? "eai-managed";
+  let alreadyRecovered = false;
+  let existingWorkflowFailure: CliManagedDeploymentWorkflowFailure | undefined;
+
   if (operation.status === "failed") {
-    const existingWorkflowFailure = parseWorkflowFailure(operation.workflowFailure);
+    const parsedExisting = parseWorkflowFailure(operation.workflowFailure);
     const existingError = isRecord(operation.error) ? operation.error : undefined;
     if (
-      existingWorkflowFailure &&
+      parsedExisting &&
       existingError?.code === DEPLOYMENT_WORKFLOW_FAILURE_CODE &&
       existingError.retryable === false
     ) {
-      return requireConfirmedWorkflowFailure(
-        operation,
-        operationId,
-        options.workflowRunId,
-        true,
+      alreadyRecovered = true;
+      existingWorkflowFailure = parsedExisting;
+      if (
+        options.workflowRunId !== undefined &&
+        parsedExisting.workflowRunId !== options.workflowRunId
+      ) {
+        throw workflowRunIdMismatchError(
+          operationId,
+          parsedExisting.workflowRunId,
+          options.workflowRunId,
+          repositoryAuthority,
+          true,
+        );
+      }
+    } else {
+      const nextAction =
+        repositoryAuthority === "customer-owned"
+          ? `Authorize a new merged commit with: ${customerAuthorizeCommand(scope)}`
+          : `Publish a fresh build with: ${scopeCommandPrefix(scope)} --source eai-managed`;
+      throw new ManagedSourceError(
+        "MANAGED_DEPLOY_RECOVERY_STATUS_INVALID",
+        `Operation ${operationId} is already failed and does not have a deploying lock to clear.`,
+        {
+          nextAction,
+          details: { operationId, status: operation.status },
+        },
       );
     }
-    throw new ManagedSourceError(
-      "MANAGED_DEPLOY_RECOVERY_STATUS_INVALID",
-      `Operation ${operationId} is already failed and does not have a deploying lock to clear.`,
-      {
-        nextAction: `Publish a fresh build with: ${scopeCommandPrefix(scope)} --source eai-managed`,
-        details: { operationId, status: operation.status },
-      },
-    );
-  }
-
-  if (operation.status === "pending_review") {
+  } else if (operation.status === "pending_review") {
     throw new ManagedSourceError(
       "MANAGED_DEPLOY_RECOVERY_STATUS_INVALID",
       `Operation ${operationId} is still in pending_review, not deploying.`,
@@ -253,9 +375,7 @@ export async function recoverFailedCliManagedDeploymentWorkflow(
         details: { operationId, status: operation.status },
       },
     );
-  }
-
-  if (operation.status !== "deploying") {
+  } else if (operation.status !== "deploying") {
     throw new ManagedSourceError(
       "MANAGED_DEPLOY_RECOVERY_STATUS_INVALID",
       `Operation ${operationId} has status ${operation.status} and cannot be recovered as a failed deployment workflow.`,
@@ -280,7 +400,6 @@ export async function recoverFailedCliManagedDeploymentWorkflow(
     );
   }
 
-  const repositoryAuthority = operation.repositoryAuthority ?? "eai-managed";
   if (
     repositoryAuthority === "customer-owned" &&
     options.workflowRunId === undefined
@@ -356,6 +475,25 @@ export async function recoverFailedCliManagedDeploymentWorkflow(
           },
         });
       }
+      const refusal =
+        workflowFailureRefusalGuidance(parsed.error) ??
+        workflowFailureRefusalGuidance(parsed.code) ??
+        workflowFailureRefusalGuidance(nested.error) ??
+        workflowFailureRefusalGuidance(nested.code);
+      if (refusal) {
+        throw new ManagedSourceError(
+          "MANAGED_DEPLOY_RECOVERY_REFUSED",
+          refusal.message,
+          {
+            nextAction: refusal.nextAction(operationId),
+            details: {
+              httpStatus: response.status,
+              serverCode: refusal.code,
+              operationId,
+            },
+          },
+        );
+      }
       const rawMessage =
         typeof parsed.message === "string"
           ? parsed.message
@@ -365,7 +503,11 @@ export async function recoverFailedCliManagedDeploymentWorkflow(
               ? nested.message
               : "";
       const sanitized = rawMessage
-        ? sanitizeWorkflowFailureServerText(rawMessage)
+        ? sanitizeWorkflowFailureServerText(
+            rawMessage,
+            400,
+            options.sensitiveValues,
+          )
         : "";
       const nextAction =
         response.status === 401
@@ -424,10 +566,16 @@ export async function recoverFailedCliManagedDeploymentWorkflow(
     throw uncertainDeployRecovery(operationId);
   }
 
+  if ((verified.repositoryAuthority ?? "eai-managed") !== repositoryAuthority) {
+    throw uncertainDeployRecovery(operationId);
+  }
+
   return requireConfirmedWorkflowFailure(
     verified,
     operationId,
     options.workflowRunId,
-    false,
+    alreadyRecovered,
+    options.sensitiveValues,
+    existingWorkflowFailure,
   );
 }
