@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { PlatformAPIClient } from '../../src/lib/api.js';
 import * as context from '../../src/lib/context.js';
 import { checkTypeSeedPreflight, resolveTypeSeedBinding, TypeSeedPreflightError } from '../../src/lib/type-seed-preflight.js';
-import { diffObjectTypesForTenant, shouldFailTypeSeedRun, typesCommand } from '../../src/commands/types.js';
+import { diffObjectTypesForTenant, isPublishedTypeUnchanged, shouldFailTypeSeedRun, typesCommand } from '../../src/commands/types.js';
 import { findGuidance } from '../../src/lib/error-guidance/match.js';
 import { loadObjectTypes } from '../../src/lib/config.js';
 
@@ -178,8 +178,10 @@ describe('Object Type publication prerequisites', () => {
     'uses only an exact server preview for an inherited binding (%s)',
     async (scenario) => {
       const root = await fixture('template_my_app_records', 'per-tenant-database');
-      const [type] = (await loadObjectTypes(root))['my-app'];
-      const stored = { ...type, id: 'child-copy', scope: 'tenant', tenant: runtime, updatedAt: 'revision' };
+      const [baseType] = (await loadObjectTypes(root))['my-app'];
+      const type = { ...baseType, properties: [{ name: 'notes', type: 'text' as const, required: false }] };
+      await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ 'my-app': [type] }) + ';');
+      const stored = { ...baseType, id: 'child-copy', scope: 'tenant', tenant: runtime, updatedAt: 'revision' };
       vi.mocked(PlatformAPIClient.prototype.getPublishedObjectTypes).mockImplementation(async () =>
         catalogPage([stored]),
       );
@@ -233,13 +235,14 @@ describe('Object Type publication prerequisites', () => {
     { name: 'grant outside the manifest', inherited: false, legacy: false, pins: ['extra'], ready: false },
   ] as const)('matches regional grants to the catalog: $name', async ({ inherited, legacy, pins, ready }) => {
     const root = await fixture('template_my_app_records', 'per-tenant-database');
-    const [template] = (await loadObjectTypes(root))['my-app'];
-    const child = { ...template, name: 'ChildRecord', slug: 'child-record',
+    const [storedTemplate] = (await loadObjectTypes(root))['my-app'];
+    const template = { ...storedTemplate, properties: [{ name: 'notes', type: 'text' as const, required: false }] };
+    const child = { ...storedTemplate, name: 'ChildRecord', slug: 'child-record',
       properties: legacy ? [{ name: 'parentId', type: 'relationship' }] : [],
-      storageBinding: { sql: { ...template.storageBinding?.sql, tableName: 't111111111111_my_app_child_records' } } };
+      storageBinding: { sql: { ...storedTemplate.storageBinding?.sql, tableName: 't111111111111_my_app_child_records' } } };
     const types = inherited ? [template, child] : [child];
     await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ 'my-app': types }) + ';');
-    const docs = types.map(type => ({ ...type, id: type.slug + '-id', updatedAt: type.slug + '-rev', scope: 'tenant', tenant: runtime }));
+    const docs = (inherited ? [storedTemplate, child] : [child]).map(type => ({ ...type, id: type.slug + '-id', updatedAt: type.slug + '-rev', scope: 'tenant', tenant: runtime }));
     vi.mocked(PlatformAPIClient.prototype.getPublishedObjectTypes).mockImplementation(async () => catalogPage(docs));
     vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockImplementation(async () =>
       Response.json({ ...enrollment(), enrollmentId: 'install' }));
@@ -467,5 +470,415 @@ describe('Object Type publication prerequisites', () => {
     expect(result.unchanged).toHaveLength(0);
     expect(result.changed[0].changedProperties).toEqual(['trust']);
     expect(result.changed[0].unchangedProperties).toEqual([]);
+  });
+
+  test.each([true, false])('[3834-types-seed-unchanged-binding:AC-1] unchanged legacy-prefix published types are clean no-ops (dryRun=%s)', async dryRun => {
+    const appKey = 'trust-administration-v2';
+    const root = await mkdtemp(join(tmpdir(), 'eai-seed-3834-'));
+    roots.push(root);
+    await mkdir(join(root, 'src/eai.config'), { recursive: true });
+    await writeFile(join(root, '.env.local'), `EAI_APP_KEY=${appKey}\nEAI_TENANT_ID=${runtime}\n`);
+    const slugs = ['trust', 'party', 'trust-party-role', 'trust-document', 'document-review', 'trust-case', 'trust-asset', 'trust-deadline'];
+    const names = ['Trust', 'Party', 'TrustPartyRole', 'TrustDocument', 'DocumentReview', 'TrustCase', 'TrustAsset', 'TrustDeadline'];
+    const localTypes = slugs.map((slug, index) => ({
+      name: names[index],
+      slug,
+      displayName: names[index],
+      description: `${names[index]} records`,
+      status: 'published' as const,
+      storageBackend: 'postgresql',
+      storageMetadataStatus: 'ready' as const,
+      storageBinding: {
+        sql: {
+          databaseAlias: 'tenant-postgres',
+          tenantSchemaStrategy: 'per-tenant-database' as const,
+          tableName: `t111111111111_trust_administration_tenant_resources_${slug.replace(/-/g, '_')}`,
+          indexes: [{ name: `idx_${slug.replace(/-/g, '_')}_title`, fields: ['title'] }],
+        },
+      },
+      properties: [
+        { name: 'title', type: 'text' as const, required: true },
+        { name: 'stage', type: 'select' as const, required: false, options: [{ label: 'Open', value: 'open' }] },
+      ],
+      linkTypes: [],
+      actions: [],
+    }));
+    await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ [appKey]: localTypes }) + ';');
+    vi.spyOn(context, 'resolveCommandContext').mockResolvedValue({
+      root, publicApiUrl: 'https://test-api.example.com', tenantId: runtime,
+      activeTenant: { id: runtime, slug: appKey, name: 'Trust child' }, memberships: [], tokens: {},
+    } as context.CommandContext);
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockResolvedValue(Response.json({
+      tenantId: runtime, targetTenantId: runtime, appKey, enrollmentId: 'enr-trust',
+      enrollment: { tenantId: runtime, verticalKey: appKey, childTenantId: runtime, provisioningState: 'ready' },
+    }));
+    const remoteRows = localTypes.map((type, index) => ({
+      ...type,
+      id: `def-${index + 1}`,
+      scope: 'tenant',
+      tenant: runtime,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      schemaVersion: 1,
+      provisioningHints: null,
+      authorization: { privacyClass: 'tenant_private', spiceDbResourceType: `eai/${type.slug}` },
+      storageBinding: {
+        sql: {
+          ...type.storageBinding.sql,
+          schemaName: null,
+          indexes: [{ id: `idx-row-${index}`, name: type.storageBinding.sql.indexes[0].name, fields: ['title'], unique: false }],
+        },
+        documentdb: { databaseAlias: null, databaseName: null, collectionName: null, partitionKey: 'tenantId', indexes: [] },
+        blob: { storageAccountAlias: null, containerName: null, blobPrefix: null, metadataSchema: null },
+        search: { searchServiceAlias: null, indexName: 'aicore-chunks-002', sourceObjectTypes: null, fieldMappings: null },
+      },
+      properties: [
+        { id: `p-${index}-1`, name: 'title', type: 'text', required: true, indexed: false, defaultValue: null, description: null, targetObjectType: null, options: [] },
+        { id: `p-${index}-2`, name: 'stage', type: 'select', required: false, indexed: false, defaultValue: null, description: null, targetObjectType: null, options: [{ id: `o-${index}`, label: 'Open', value: 'open' }] },
+      ],
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getPublishedObjectTypes').mockImplementation(async () => catalogPage(remoteRows));
+    const preview = vi.spyOn(PlatformAPIClient.prototype, 'previewAppObjectTypeManifest').mockResolvedValue(new Response('{}', { status: 409 }));
+    const save = vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest');
+    const publish = vi.spyOn(PlatformAPIClient.prototype, 'publishAppObjectTypes');
+    const create = vi.spyOn(PlatformAPIClient.prototype, 'createObjectType');
+    const update = vi.spyOn(PlatformAPIClient.prototype, 'updateObjectType');
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    await typesCommand.parseAsync(['seed', '--tenant-key', appKey, '--format', 'json', ...(dryRun ? ['--dry-run'] : [])], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(result.error).toBeUndefined();
+    expect(result.errorCode).toBeUndefined();
+    expect(result.skipped).toBe(8);
+    expect(result.unchangedObjectTypes).toEqual([...slugs].sort());
+    if (dryRun) {
+      expect(result.preflight?.ready).toBe(true);
+      expect(result.requestedObjectTypes).toEqual([]);
+    } else {
+      expect(result.created).toBe(0);
+      expect(result.updated).toBe(0);
+      expect(result.failed).toBe(0);
+      expect(result.verification?.converged).toBe(true);
+      expect(result.resourceApiSchemaSync?.status).toBe('synced');
+    }
+    expect(preview).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  test('[3834-types-seed-unchanged-binding:AC-1] unchanged legacy-prefix siblings do not block publishing a granted changed type', async () => {
+    const appKey = 'trust-administration-v2';
+    const root = await mkdtemp(join(tmpdir(), 'eai-seed-3834-granted-'));
+    roots.push(root);
+    await mkdir(join(root, 'src/eai.config'), { recursive: true });
+    await writeFile(join(root, '.env.local'), `EAI_APP_KEY=${appKey}\nEAI_PARENT_TENANT_ID=${owner}\nEAI_TENANT_ID=${runtime}\n`);
+    const baseTrust = {
+      name: 'Trust', slug: 'trust', displayName: 'Trust', status: 'published' as const,
+      storageBackend: 'postgresql', storageMetadataStatus: 'ready' as const,
+      storageBinding: { sql: { databaseAlias: 'tenant-postgres', tenantSchemaStrategy: 'per-tenant-database' as const, tableName: 't111111111111_trust_administration_tenant_resources_trust' } },
+      properties: [{ name: 'title', type: 'text' as const, required: true }], linkTypes: [], actions: [],
+    };
+    const baseReview = {
+      name: 'DocumentReview', slug: 'document-review', displayName: 'Document Review', status: 'published' as const,
+      storageBackend: 'postgresql', storageMetadataStatus: 'ready' as const,
+      storageBinding: { sql: { databaseAlias: 'tenant-postgres', tenantSchemaStrategy: 'per-tenant-database' as const, tableName: 't111111111111_trust_administration_tenant_resources_document_review' } },
+      properties: [{ name: 'summary', type: 'text' as const, required: false }], linkTypes: [], actions: [],
+    };
+    const changedReview = {
+      ...baseReview,
+      properties: [...baseReview.properties, { name: 'analysis', type: 'json' as const, required: false }],
+    };
+    await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ [appKey]: [baseTrust, changedReview] }) + ';');
+    vi.spyOn(context, 'resolveCommandContext').mockResolvedValue({
+      root, publicApiUrl: 'https://test-api.example.com', tenantId: runtime,
+      activeTenant: { id: runtime, slug: appKey, name: 'Trust child' }, memberships: [], tokens: {},
+    } as context.CommandContext);
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockImplementation(async () => Response.json({
+      tenantId: owner, targetTenantId: runtime, appKey, enrollmentId: 'enr-1',
+      enrollment: { tenantId: owner, verticalKey: appKey, childTenantId: runtime, provisioningState: 'ready' },
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getPublishedObjectTypes').mockImplementation(async () => catalogPage([
+      { ...baseTrust, id: 'def-trust', scope: 'tenant', tenant: runtime, updatedAt: '2026-12-01T00:00:00.000Z' },
+      { ...baseReview, id: 'def-review', scope: 'tenant', tenant: runtime, updatedAt: '2026-12-02T00:00:00.000Z' },
+    ]));
+    const preview = vi.spyOn(PlatformAPIClient.prototype, 'previewAppObjectTypeManifest').mockResolvedValue(Response.json({
+      mode: 'preview', tenantId: owner, targetTenantId: runtime, appKey, enrollmentId: 'enr-1',
+      objectTypes: [{ id: 'def-review', slug: 'document-review', version: '2026-12-02T00:00:00.000Z', grantId: 'grant-review', changed: true }],
+    }));
+    const save = vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest').mockResolvedValue(Response.json({}));
+    const publish = vi.spyOn(PlatformAPIClient.prototype, 'publishAppObjectTypes').mockResolvedValue(Response.json({
+      tenantId: owner,
+      results: [{ name: 'DocumentReview', status: 'updated' }],
+      verification: { tenantId: runtime, requestedTypes: ['DocumentReview'], matchedTypes: ['DocumentReview'], missingTypes: [], driftedTypes: [], createdCount: 0, updatedCount: 1, failedCount: 0, converged: true },
+      resourceApiSchemaSync: { status: 'synced' },
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getResourceStorageSchemaStatus').mockResolvedValue(Response.json({ objectTypeSlugs: ['document-review'] }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getSchema').mockResolvedValue(Response.json({ tenant_id: runtime, object_types: [changedReview] }));
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    await typesCommand.parseAsync(['seed', '--tenant-key', appKey, '--format', 'json'], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(preview).toHaveBeenCalledExactlyOnceWith(appKey, [expect.objectContaining({ slug: 'document-review' })], runtime);
+    expect(save).toHaveBeenCalledExactlyOnceWith(appKey, [expect.objectContaining({ slug: 'document-review' })], runtime);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(result.error).toBeUndefined();
+    expect(result.updated).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.unchangedObjectTypes).toEqual(['trust']);
+    expect(result.verification?.converged).toBe(true);
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  test('[3834-types-seed-unchanged-binding:AC-1] unchanged legacy-prefix siblings do not block publishing a new runtime-prefixed type without grants', async () => {
+    const appKey = 'trust-administration-v2';
+    const root = await mkdtemp(join(tmpdir(), 'eai-seed-3834-new-type-'));
+    roots.push(root);
+    await mkdir(join(root, 'src/eai.config'), { recursive: true });
+    await writeFile(join(root, '.env.local'), `EAI_APP_KEY=${appKey}\nEAI_TENANT_ID=${runtime}\n`);
+    const unchangedTrust = {
+      name: 'Trust', slug: 'trust', displayName: 'Trust', status: 'published' as const,
+      storageBackend: 'postgresql', storageMetadataStatus: 'ready' as const,
+      storageBinding: { sql: { databaseAlias: 'tenant-postgres', tenantSchemaStrategy: 'per-tenant-database' as const, tableName: 't111111111111_trust_administration_tenant_resources_trust' } },
+      properties: [{ name: 'title', type: 'text' as const, required: true }], linkTypes: [], actions: [],
+    };
+    const newAuditNote = {
+      name: 'AuditNote', slug: 'audit-note', displayName: 'Audit Note', status: 'published' as const,
+      storageBackend: 'postgresql', storageMetadataStatus: 'ready' as const,
+      storageBinding: { sql: { databaseAlias: 'tenant-postgres', tenantSchemaStrategy: 'per-tenant-database' as const, tableName: 't111111111111_trust_administration_v2_audit_note' } },
+      properties: [{ name: 'body', type: 'text' as const, required: false }], linkTypes: [], actions: [],
+    };
+    await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ [appKey]: [unchangedTrust, newAuditNote] }) + ';');
+    vi.spyOn(context, 'resolveCommandContext').mockResolvedValue({
+      root, publicApiUrl: 'https://test-api.example.com', tenantId: runtime,
+      activeTenant: { id: runtime, slug: appKey, name: 'Trust child' }, memberships: [], tokens: {},
+    } as context.CommandContext);
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockResolvedValue(Response.json({
+      tenantId: runtime, targetTenantId: runtime, appKey, enrollmentId: 'enr-new',
+      enrollment: { tenantId: runtime, verticalKey: appKey, childTenantId: runtime, provisioningState: 'ready' },
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getPublishedObjectTypes').mockImplementation(async () => catalogPage([
+      { ...unchangedTrust, id: 'def-trust', scope: 'tenant', tenant: runtime, updatedAt: '2026-12-01T00:00:00.000Z' },
+    ]));
+    const preview = vi.spyOn(PlatformAPIClient.prototype, 'previewAppObjectTypeManifest');
+    const save = vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest').mockResolvedValue(Response.json({}));
+    const publish = vi.spyOn(PlatformAPIClient.prototype, 'publishAppObjectTypes').mockResolvedValue(Response.json({
+      tenantId: runtime,
+      results: [{ name: 'AuditNote', status: 'created' }],
+      verification: { tenantId: runtime, requestedTypes: ['AuditNote'], matchedTypes: ['AuditNote'], missingTypes: [], driftedTypes: [], createdCount: 1, updatedCount: 0, failedCount: 0, converged: true },
+      resourceApiSchemaSync: { status: 'synced' },
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getResourceStorageSchemaStatus').mockResolvedValue(Response.json({ objectTypeSlugs: ['audit-note'] }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getSchema').mockResolvedValue(Response.json({ tenant_id: runtime, object_types: [newAuditNote] }));
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    await typesCommand.parseAsync(['seed', '--tenant-key', appKey, '--format', 'json'], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(preview).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledExactlyOnceWith(appKey, [expect.objectContaining({ slug: 'audit-note' })], undefined);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(result.error).toBeUndefined();
+    expect(result.created).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.unchangedObjectTypes).toEqual(['trust']);
+    expect(result.verification?.converged).toBe(true);
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  test.each([
+    ['added optional field', { properties: [{ name: 'title', type: 'text' as const, required: true }, { name: 'analysis', type: 'json' as const, required: false }] }],
+    ['added select choice', { properties: [{ name: 'title', type: 'text' as const, required: true }, { name: 'stage', type: 'select' as const, required: false, options: [{ label: 'Open', value: 'open' }, { label: 'Closed', value: 'closed' }] }] }],
+    ['changed sql index unique', { storageBinding: { sql: { databaseAlias: 'tenant-postgres', tenantSchemaStrategy: 'per-tenant-database' as const, tableName: 'template_my_app_records', indexes: [{ name: 'idx_title', fields: ['title'], unique: true }] } } }],
+    ['changed status', { status: 'draft' as const }],
+    ['changed appUserPermissions', { appUserPermissions: ['create' as const] }],
+    ['changed description', { description: 'Updated description' }],
+  ] as const)('[3834-types-seed-unchanged-binding:AC-1] %s on a legacy-prefix type is NOT skipped and fails closed without a grant', async (_label, patch) => {
+    const root = await fixture('template_my_app_records', 'per-tenant-database');
+    const [base] = (await loadObjectTypes(root))['my-app'];
+    const remoteBase = {
+      ...base,
+      description: 'Original description',
+      storageBinding: { sql: { ...base.storageBinding!.sql!, indexes: [{ name: 'idx_title', fields: ['title'], unique: false }] } },
+      properties: [
+        { name: 'title', type: 'text' as const, required: true },
+        { name: 'stage', type: 'select' as const, required: false, options: [{ label: 'Open', value: 'open' }] },
+      ],
+    };
+    const mutated = { ...remoteBase, ...patch };
+    expect(isPublishedTypeUnchanged(mutated, { ...remoteBase, id: 'def-1', scope: 'tenant', tenant: runtime, updatedAt: 'rev-1' })).toBe(false);
+    await writeFile(join(root, 'src/eai.config/object-types.ts'), 'export const objectTypes = ' + JSON.stringify({ 'my-app': [mutated] }) + ';');
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockResolvedValue(Response.json({ ...enrollment(), enrollmentId: 'install' }));
+    vi.mocked(PlatformAPIClient.prototype.getPublishedObjectTypes).mockImplementation(async () => catalogPage([
+      { ...remoteBase, id: 'def-1', scope: 'tenant', tenant: runtime, updatedAt: 'rev-1' },
+    ]));
+    vi.spyOn(PlatformAPIClient.prototype, 'previewAppObjectTypeManifest').mockResolvedValue(Response.json({
+      detail: { error: 'EAI_PUBLISHED_BINDING_REVIEW_REQUIRED', details: { objectTypes: [{ slug: 'record', reason: 'ownership_required' }] } },
+    }, { status: 409 }));
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await typesCommand.parseAsync(['seed', '--dry-run', '--format', 'json'], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(result.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
+    expect(process.exitCode).toBe(1);
+  });
+
+  test.each([
+    { scope: 'same-workspace', ownerId: runtime, format: 'json' },
+    { scope: 'parent-owned', ownerId: owner, format: 'json' },
+    { scope: 'same-workspace-text', ownerId: runtime, format: 'text' },
+  ] as const)('[3834-types-seed-unchanged-binding:AC-2] 1 of 8 changed legacy-prefix types reports only the changed slug with actionable nextAction ($scope)', async ({ ownerId, format }) => {
+    const appKey = 'trust-administration-v2';
+    const root = await mkdtemp(join(tmpdir(), 'eai-seed-3834-ac2-'));
+    roots.push(root);
+    await mkdir(join(root, 'src/eai.config'), { recursive: true });
+    await writeFile(
+      join(root, '.env.local'),
+      `EAI_APP_KEY=${appKey}\n${ownerId !== runtime ? `EAI_PARENT_TENANT_ID=${ownerId}\n` : ''}EAI_TENANT_ID=${runtime}\n`,
+    );
+    const unchangedSlugs = ['trust', 'party', 'trust-party-role', 'trust-document', 'trust-case', 'trust-asset', 'trust-deadline'];
+    const unchangedNames = ['Trust', 'Party', 'TrustPartyRole', 'TrustDocument', 'TrustCase', 'TrustAsset', 'TrustDeadline'];
+    const makeType = (name: string, slug: string, extraProperties: Record<string, unknown>[] = []) => ({
+      name,
+      slug,
+      displayName: name,
+      status: 'published' as const,
+      storageBackend: 'postgresql',
+      storageMetadataStatus: 'ready' as const,
+      storageBinding: {
+        sql: {
+          databaseAlias: 'tenant-postgres',
+          tenantSchemaStrategy: 'per-tenant-database' as const,
+          tableName: `t111111111111_trust_administration_tenant_resources_${slug.replace(/-/g, '_')}`,
+        },
+      },
+      properties: [{ name: 'title', type: 'text' as const, required: true }, ...extraProperties],
+      linkTypes: [],
+      actions: [],
+    });
+    const unchangedTypes = unchangedSlugs.map((slug, index) => makeType(unchangedNames[index], slug));
+    const remoteReview = makeType('DocumentReview', 'document-review');
+    const localReview = makeType('DocumentReview', 'document-review', [{ name: 'analysis', type: 'json', required: false }]);
+    await writeFile(
+      join(root, 'src/eai.config/object-types.ts'),
+      'export const objectTypes = ' + JSON.stringify({ [appKey]: [...unchangedTypes, localReview] }) + ';',
+    );
+    vi.spyOn(context, 'resolveCommandContext').mockResolvedValue({
+      root, publicApiUrl: 'https://test-api.example.com', tenantId: runtime,
+      activeTenant: { id: runtime, slug: appKey, name: 'Trust child' }, memberships: [], tokens: {},
+    } as context.CommandContext);
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockResolvedValue(Response.json({
+      tenantId: ownerId, targetTenantId: runtime, appKey, enrollmentId: 'enr-trust-42',
+      enrollment: { tenantId: ownerId, verticalKey: appKey, childTenantId: runtime, provisioningState: 'ready' },
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getPublishedObjectTypes').mockImplementation(async () => catalogPage([
+      ...unchangedTypes.map((type, index) => ({ ...type, id: `def-unchanged-${index}`, scope: 'tenant', tenant: runtime, updatedAt: '2026-12-01T00:00:00.000Z' })),
+      { ...remoteReview, id: 'def-document-review', scope: 'tenant', tenant: runtime, updatedAt: '2026-12-05T10:00:00.000Z' },
+    ]));
+    const preview = vi.spyOn(PlatformAPIClient.prototype, 'previewAppObjectTypeManifest').mockResolvedValue(Response.json({
+      detail: { error: 'EAI_PUBLISHED_BINDING_REVIEW_REQUIRED', details: { objectTypes: [{ slug: 'document-review', reason: 'ownership_required' }] } },
+    }, { status: 409 }));
+    const save = vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest');
+    const publish = vi.spyOn(PlatformAPIClient.prototype, 'publishAppObjectTypes');
+    const update = vi.spyOn(PlatformAPIClient.prototype, 'updateObjectType');
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await typesCommand.parseAsync(['seed', '--tenant-key', appKey, '--format', format], { from: 'user' });
+    expect(preview).toHaveBeenCalledExactlyOnceWith(appKey, [expect.objectContaining({ slug: 'document-review' })], runtime);
+    expect(save).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+
+    const expectedGrantPath = `eai publicapi put /v4/platform/tenants/${runtime}/apps/${appKey}/schema-permissions/def-document-review --tenant-id ${runtime}`;
+    const expectedSourceTenant = ownerId !== runtime ? ownerId : '<parent-tenant-id>';
+    const expectedPreviewCmd = `eai types seed --dry-run --tenant-key ${appKey} --tenant-id ${runtime}${ownerId !== runtime ? ` --app-tenant-id ${ownerId}` : ''} --format json`;
+
+    if (format === 'json') {
+      const result = JSON.parse(String(stdout.mock.calls.at(-1)?.[0])).tenants[0];
+      expect(result.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
+      expect(result.error).toContain('(document-review)');
+      expect(result.error).toContain('ownership');
+      expect(result.error).not.toContain('eai app provision');
+      const nextActionWithoutAppContext = String(result.nextAction)
+        .replaceAll(appKey, '')
+        .replaceAll('enr-trust-42', '');
+      for (const sibling of unchangedSlugs) {
+        expect(result.error).not.toContain(sibling);
+        expect(nextActionWithoutAppContext).not.toContain(sibling);
+      }
+      expect(result.nextAction).toContain('permission for document-review with:');
+      expect(result.nextAction).toContain(expectedGrantPath);
+      expect(result.nextAction).toContain(`"ownerTenantId":"${ownerId}"`);
+      expect(result.nextAction).toContain('"enrollmentId":"enr-trust-42"');
+      expect(result.nextAction).toContain(`"sourceTenantId":"${expectedSourceTenant}"`);
+      expect(result.nextAction).toContain('"sourceTypeId":"<parent-object-type-id>"');
+      expect(result.nextAction).toContain('"version":"2026-12-05T10:00:00.000Z"');
+      expect(result.nextAction).toContain('"basis":"workspace-admin"');
+      expect(result.nextAction).toContain(expectedPreviewCmd);
+      expect(result.nextAction).not.toContain('eai app provision');
+    } else {
+      const errorText = consoleError.mock.calls.flat().join('\n');
+      const infoText = consoleLog.mock.calls.flat().join('\n');
+      const infoWithoutAppContext = infoText
+        .replaceAll(appKey, '')
+        .replaceAll('enr-trust-42', '');
+      expect(errorText).toContain('(document-review)');
+      for (const sibling of unchangedSlugs) {
+        expect(errorText).not.toContain(sibling);
+        expect(infoWithoutAppContext).not.toContain(sibling);
+      }
+      expect(infoText).toContain('Next action:');
+      expect(infoText).toContain(expectedGrantPath);
+      expect(infoText).toContain(expectedPreviewCmd);
+    }
+  });
+
+  test('[3834-types-seed-unchanged-binding:AC-2] backend 409 missingOwnershipEvidence populates definitionId in nextAction', async () => {
+    await fixture('t111111111111_my_app_records', 'per-tenant-database');
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockImplementation(async () =>
+      Response.json({ ...enrollment(), enrollmentId: 'enr-409' }),
+    );
+    vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest').mockResolvedValue(Response.json({
+      detail: {
+        error: 'EAI_PUBLISHED_BINDING_REVIEW_REQUIRED',
+        details: {
+          objectTypes: [{ slug: 'record', reason: 'ownership_required' }],
+          missingOwnershipEvidence: {
+            appKey: 'my-app',
+            runtimeTenantId: runtime,
+            publishedDefinitionIds: { record: 'child-def-789' },
+          },
+        },
+      },
+    }, { status: 409 }));
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await typesCommand.parseAsync(['seed', '--format', 'json'], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(result.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
+    expect(result.nextAction).toContain(`/v4/platform/tenants/${runtime}/apps/my-app/schema-permissions/child-def-789`);
+    expect(result.nextAction).toContain('"enrollmentId":"enr-409"');
+    expect(result.nextAction).toContain(`eai types seed --dry-run --tenant-key my-app --tenant-id ${runtime} --app-tenant-id ${owner} --format json`);
+    expect(process.exitCode).toBe(1);
+  });
+
+  test('[3834-types-seed-unchanged-binding:AC-2] binding-changed conflict guides restoring published storageBinding instead of schema-permissions', async () => {
+    const root = await fixture('t111111111111_my_app_replacement', 'per-tenant-database');
+    const [current] = (await loadObjectTypes(root))['my-app'];
+    const sql = { ...current.storageBinding!.sql!, tableName: 't111111111111_my_app_original' };
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockResolvedValue(Response.json({ ...enrollment(), enrollmentId: 'install' }));
+    vi.mocked(PlatformAPIClient.prototype.getPublishedObjectTypes).mockImplementation(async () => catalogPage([
+      { ...current, id: 'dedicated-copy', scope: 'tenant', tenant: runtime, updatedAt: 'rev-1', storageBinding: { sql } },
+    ]));
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await typesCommand.parseAsync(['seed', '--dry-run', '--format', 'json'], { from: 'user' });
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(result.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
+    expect(result.nextAction).toContain(`eai types pull --tenant-id ${runtime}`);
+    expect(result.nextAction).toContain(`eai resources storage status --tenant-id ${runtime} --format json`);
+    expect(result.nextAction).toContain('restore the published storageBinding');
+    expect(result.nextAction).not.toContain('schema-permissions');
+    expect(result.nextAction).not.toContain('eai app provision');
   });
 });

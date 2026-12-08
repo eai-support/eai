@@ -57,6 +57,8 @@ export interface TypeSeedResult {
   created: number;
   updated: number;
   failed: number;
+  skipped?: number;
+  unchangedObjectTypes?: string[];
   verification?: TypeSeedVerificationResult;
   publishingMode?: "app-manifest" | "direct-object-types";
   appManifestRequestShape?:
@@ -66,6 +68,7 @@ export interface TypeSeedResult {
   appManifestFallbackReason?: string;
   error?: string;
   errorCode?: string;
+  nextAction?: string;
   preflight?: { ready: boolean; appKey: string; ownerTenantId: string; runtimeTenantId: string; recoveryCommand?: string };
 }
 
@@ -1065,13 +1068,265 @@ export async function describeFailedPlatformResponse(
   return `${status} - ${code}${truncatedDetail}${requestId}`;
 }
 
+interface PublishedBindingReviewCandidate {
+  id: string;
+  version: string;
+}
+
+type PublishedBindingReviewKind = "grant-required" | "binding-changed" | "review-required";
+
+interface PublishedBindingReviewContext {
+  binding: TypeSeedBinding;
+  tenantKey: string;
+  enrollmentId?: string;
+  kind?: PublishedBindingReviewKind;
+  candidates?: Record<string, PublishedBindingReviewCandidate>;
+  definitionIds?: Record<string, string>;
+}
+
+const SAFE_CLI_ARG_VALUE = /^[A-Za-z0-9._:@+-]{1,128}$/;
+
+function safeCliPlaceholder(value: string | undefined, placeholder: string): string {
+  return value && SAFE_CLI_ARG_VALUE.test(value) ? value : placeholder;
+}
+
+function typeSeedPreviewCommand(binding: TypeSeedBinding, tenantKey: string): string {
+  const ownerFlag = binding.ownerTenantId === binding.runtimeTenantId
+    ? ""
+    : ` --app-tenant-id ${binding.ownerTenantId}`;
+  return `eai types seed --dry-run --tenant-key ${tenantKey} --tenant-id ${binding.runtimeTenantId}${ownerFlag} --format json`;
+}
+
+function buildPublishedBindingNextAction(
+  slugs: string[],
+  context?: PublishedBindingReviewContext,
+): string {
+  if (!context) {
+    return "Inspect the published bindings with eai resources storage status --format json, record additive-schema permission for each changed child definition, then preview with eai types seed --dry-run --format json.";
+  }
+  const { binding, tenantKey, enrollmentId, kind = "grant-required", candidates, definitionIds } = context;
+  const previewCommand = typeSeedPreviewCommand(binding, tenantKey);
+  const affectedLabel = slugs.length ? slugs.join(", ") : "each changed child definition";
+
+  if (kind === "binding-changed") {
+    return [
+      `Keep the published PostgreSQL binding for ${affectedLabel}.`,
+      `Inspect the published schema and storage bindings with eai types pull --tenant-id ${binding.runtimeTenantId} and eai resources storage status --tenant-id ${binding.runtimeTenantId} --format json,`,
+      `restore the published storageBinding in src/eai.config/object-types.ts, then preview with ${previewCommand}.`,
+    ].join(" ");
+  }
+
+  const singleSlug = slugs.length === 1 ? slugs[0] : undefined;
+  const singleCandidate = singleSlug ? candidates?.[singleSlug] : undefined;
+  const singleDefinitionId = singleCandidate?.id ?? (singleSlug ? definitionIds?.[singleSlug] : undefined);
+  const definitionIdArg = safeCliPlaceholder(singleDefinitionId, "<definition-id>");
+  const grantPayload = {
+    ownerTenantId: binding.ownerTenantId,
+    enrollmentId: safeCliPlaceholder(enrollmentId, "<enrollment-id>"),
+    sourceTenantId: binding.ownerTenantId !== binding.runtimeTenantId
+      ? binding.ownerTenantId
+      : "<parent-tenant-id>",
+    sourceTypeId: "<parent-object-type-id>",
+    version: safeCliPlaceholder(singleCandidate?.version, "<definition-updatedAt>"),
+    basis: "workspace-admin",
+  };
+  const grantCommand =
+    `eai publicapi put /v4/platform/tenants/${binding.runtimeTenantId}/apps/${binding.appKey}/schema-permissions/${definitionIdArg}` +
+    ` --tenant-id ${binding.runtimeTenantId} --data '${JSON.stringify(grantPayload)}' --format json`;
+  const scopeNote = slugs.length > 1
+    ? `for each changed child definition (${affectedLabel})`
+    : `for ${affectedLabel}`;
+  return `Have a workspace administrator of ${binding.runtimeTenantId} record additive-schema permission ${scopeNote} with: ${grantCommand}. Then verify with ${previewCommand} and retry eai types seed.`;
+}
+
 class PublishedBindingReviewError extends Error {
   readonly code = "EAI_PUBLISHED_BINDING_REVIEW_REQUIRED";
+  readonly slugs: string[];
+  readonly nextAction: string;
 
-  constructor(slugs: string[]) {
-    const affected = slugs.length ? ` (${slugs.join(", ")})` : "";
+  constructor(slugs: string[], context?: PublishedBindingReviewContext) {
+    const uniqueSlugs = [...new Set(slugs.filter((slug) => slug.length > 0))];
+    const affected = uniqueSlugs.length ? ` (${uniqueSlugs.join(", ")})` : "";
     super(`Keep the published PostgreSQL binding${affected}. The app needs verified permission to add fields and choices to each named child definition. Existing storage and ownership are preserved.`);
+    this.name = "PublishedBindingReviewError";
+    this.slugs = uniqueSlugs;
+    this.nextAction = buildPublishedBindingNextAction(uniqueSlugs, context);
   }
+}
+
+function normalizePublishedProperty(field: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {
+    name: typeof field.name === "string" ? field.name : "",
+    type: typeof field.type === "string" ? field.type : "",
+    required: Boolean(field.required),
+    indexed: Boolean(field.indexed),
+    serverOnly: Boolean(field.serverOnly),
+    defaultValue: field.defaultValue ?? null,
+    description: field.description ?? null,
+    label: field.label ?? null,
+    targetObjectType: field.targetObjectType ?? null,
+    customizationEligibility: field.customizationEligibility ?? null,
+    options: schemaArray(field.options).map((option) =>
+      schemaFields(option, { label: "", value: "" }),
+    ),
+  };
+  const knownKeys = new Set([...Object.keys(normalized), "id"]);
+  for (const [key, value] of Object.entries(field)) {
+    if (!knownKeys.has(key) && value !== undefined) {
+      normalized[key] = value;
+    }
+  }
+  return normalized;
+}
+
+function normalizePublishedLinkType(link: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {
+    name: typeof link.name === "string" ? link.name : "",
+    targetObjectType: typeof link.targetObjectType === "string" ? link.targetObjectType : "",
+    cardinality: typeof link.cardinality === "string" ? link.cardinality : "",
+    cascadeDelete: Boolean(link.cascadeDelete),
+  };
+  const knownKeys = new Set([...Object.keys(normalized), "id"]);
+  for (const [key, value] of Object.entries(link)) {
+    if (!knownKeys.has(key) && value !== undefined) {
+      normalized[key] = value;
+    }
+  }
+  return normalized;
+}
+
+function normalizePublishedAction(action: Record<string, unknown>): Record<string, unknown> {
+  const rules = isRecord(action.validationRules) ? action.validationRules : {};
+  const strings = (items: unknown): unknown[] =>
+    (typeof items === "string" ? [items] : schemaArray(items)).slice().sort();
+  return {
+    ...schemaFields(action, { name: "", displayName: "", requiredRole: null }),
+    validationRules: {
+      requiredFields: strings(rules.requiredFields),
+      requiredStatus: strings(rules.requiredStatus),
+      custom: schemaArray(rules.custom),
+    },
+    sideEffects: schemaArray(action.sideEffects).map((effect) =>
+      schemaFields(effect, { type: "", field: "", value: null }),
+    ),
+  };
+}
+
+function normalizePublishedStorageBinding(bindingValue: unknown): Record<string, unknown> {
+  const binding = isRecord(bindingValue) ? bindingValue : {};
+  const indexes = (items: unknown): unknown[] =>
+    schemaArray(items).map((item) =>
+      schemaFields(item, { name: null, fields: [], unique: false }),
+    );
+  const scope = (
+    name: string,
+    required: string[],
+    defaults: Record<string, unknown>,
+  ): unknown => {
+    const item = binding[name];
+    if (!isRecord(item) || required.some((key) => !item[key])) return null;
+    return {
+      ...schemaFields(item, defaults),
+      ...("indexes" in defaults ? { indexes: indexes(item.indexes) } : {}),
+    };
+  };
+  return {
+    sql: scope("sql", ["databaseAlias", "tableName"], {
+      databaseAlias: null,
+      tenantSchemaStrategy: "per-tenant-schema",
+      schemaName: null,
+      tableName: null,
+      indexes: [],
+    }),
+    documentdb: scope("documentdb", ["databaseAlias", "databaseName", "collectionName"], {
+      databaseAlias: null,
+      databaseName: null,
+      collectionName: null,
+      partitionKey: "tenantId",
+      indexes: [],
+    }),
+    blob: scope("blob", ["storageAccountAlias", "containerName"], {
+      storageAccountAlias: null,
+      containerName: null,
+      blobPrefix: null,
+      metadataSchema: null,
+    }),
+    search: scope("search", ["searchServiceAlias"], {
+      searchServiceAlias: null,
+      indexName: "aicore-chunks-002",
+      sourceObjectTypes: null,
+      fieldMappings: null,
+    }),
+  };
+}
+
+function normalizeNamedCollection(
+  items: unknown,
+  normalizeItem: (item: Record<string, unknown>) => Record<string, unknown>,
+): Record<string, unknown>[] | null {
+  if (!Array.isArray(items)) return null;
+  const records: Record<string, unknown>[] = [];
+  const names = new Set<string>();
+  for (const item of items) {
+    if (!isRecord(item) || typeof item.name !== "string" || !item.name || names.has(item.name)) {
+      return null;
+    }
+    names.add(item.name);
+    records.push(normalizeItem(item));
+  }
+  return records.sort((left, right) => String(left.name).localeCompare(String(right.name)));
+}
+
+function normalizePublishedDefinitionForComparison(
+  value: Record<string, unknown>,
+  defaultStatus: string,
+): Record<string, unknown> | null {
+  const properties = normalizeNamedCollection(value.properties, normalizePublishedProperty);
+  const linkTypes = normalizeNamedCollection(value.linkTypes ?? [], normalizePublishedLinkType);
+  const actions = normalizeNamedCollection(value.actions ?? [], normalizePublishedAction);
+  if (!properties || !linkTypes || !actions) return null;
+  const permissions = Array.isArray(value.appUserPermissions)
+    ? [...value.appUserPermissions].sort()
+    : [];
+  return {
+    name: typeof value.name === "string" ? value.name : "",
+    slug: typeof value.slug === "string" ? value.slug : "",
+    displayName: typeof value.displayName === "string" ? value.displayName : "",
+    description: value.description ?? null,
+    storageBackend: typeof value.storageBackend === "string" ? value.storageBackend : "postgresql",
+    schemaVersion: typeof value.schemaVersion === "number" ? value.schemaVersion : 1,
+    storageMetadataStatus: typeof value.storageMetadataStatus === "string" ? value.storageMetadataStatus : "draft",
+    status: typeof value.status === "string" ? value.status : defaultStatus,
+    provisioningHints: isRecord(value.provisioningHints) ? value.provisioningHints : {},
+    appUserPermissions: permissions,
+    properties,
+    linkTypes,
+    actions,
+    storageBinding: normalizePublishedStorageBinding(value.storageBinding),
+  };
+}
+
+/** Returns true only when local definition has zero schema diff against the remote published catalog row. */
+export function isPublishedTypeUnchanged(
+  localType: ObjectTypeDefinition,
+  remoteRow: Record<string, unknown>,
+): boolean {
+  if (!Array.isArray(remoteRow.properties)) return false;
+  const localRecord = localType as unknown as Record<string, unknown>;
+  const normalizedLocal = normalizePublishedDefinitionForComparison(localRecord, "published");
+  const normalizedRemote = normalizePublishedDefinitionForComparison(remoteRow, "draft");
+  if (!normalizedLocal || !normalizedRemote) return false;
+  if (canonicalSchemaJson(normalizedLocal) !== canonicalSchemaJson(normalizedRemote)) {
+    return false;
+  }
+  const handledKeys = new Set(Object.keys(normalizedLocal));
+  for (const [key, localValue] of Object.entries(localRecord)) {
+    if (handledKeys.has(key) || localValue === undefined) continue;
+    if (canonicalSchemaJson(localValue) !== canonicalSchemaJson(remoteRow[key])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function hasLegacyRelationship(type: ObjectTypeDefinition): boolean {
@@ -1108,8 +1363,13 @@ function verifyPublishedRelationships(types: ObjectTypeDefinition[], records: Re
 }
 
 async function readPublicationCatalog(
-  client: PlatformAPIClient, binding: TypeSeedBinding, types: ObjectTypeDefinition[], appClient: PlatformAPIClient, enrollmentId?: string,
-): Promise<{docs:RemoteObjectTypeDocument[]; verified:Set<string>}> {
+  client: PlatformAPIClient,
+  binding: TypeSeedBinding,
+  types: ObjectTypeDefinition[],
+  appClient: PlatformAPIClient,
+  enrollmentId?: string,
+  tenantKey: string = binding.appKey,
+): Promise<{ docs: RemoteObjectTypeDocument[]; verified: Set<string>; skippedUnchanged: Set<string> }> {
   // Bound the name and slug lists in the encoded regional catalog query.
   const batches: ObjectTypeDefinition[][] = [];
   let batch: ObjectTypeDefinition[] = [];
@@ -1144,6 +1404,7 @@ async function readPublicationCatalog(
     .filter(doc => types.some(type => matchesRequestedType(doc, type)));
   const prefix = appOwnedSqlTablePrefix(binding.runtimeTenantId, binding.appKey);
   const candidates = new Map<string, { id: string; version: string; requiresGrant: boolean }>();
+  const skippedUnchanged = new Set<string>();
   for (const doc of docs) {
     if (!doc.status) throw new Error(`The runtime catalog is missing the status for ${doc.name}.`);
     if (doc.status !== "published" || (doc.storageBackend ?? "postgresql") !== "postgresql"
@@ -1161,26 +1422,70 @@ async function readPublicationCatalog(
       || docs.some(other => other !== doc && matchesRequestedType(other, type))
       || !row || row.scope !== 'tenant' || (isRecord(row.tenant) ? row.tenant.id : row.tenant) !== binding.runtimeTenantId
       || typeof row.updatedAt !== 'string' || !row.updatedAt) {
-      throw new PublishedBindingReviewError([doc.slug ?? doc.name]);
+      throw new PublishedBindingReviewError([doc.slug ?? doc.name], {
+        binding,
+        tenantKey,
+        enrollmentId,
+        kind: "review-required",
+      });
     }
     const next = type.storageBinding?.sql;
     if ((type.storageBackend ?? 'postgresql') !== 'postgresql' || type.storageMetadataStatus !== 'ready'
       || !next || next.databaseAlias !== sql.databaseAlias || next.tenantSchemaStrategy !== sql.tenantSchemaStrategy
       || (next.schemaName ?? null) !== (sql.schemaName ?? null) || next.tableName !== sql.tableName) {
-      throw new PublishedBindingReviewError([doc.slug]);
+      throw new PublishedBindingReviewError([doc.slug], {
+        binding,
+        tenantKey,
+        enrollmentId,
+        kind: "binding-changed",
+      });
     }
-    candidates.set(doc.slug, { id: doc.id, version: row.updatedAt, requiresGrant: !sql.tableName.startsWith(prefix) });
+    const requiresGrant = !sql.tableName.startsWith(prefix);
+    if (requiresGrant && isPublishedTypeUnchanged(type, row)) {
+      skippedUnchanged.add(doc.slug);
+      continue;
+    }
+    candidates.set(doc.slug, { id: doc.id, version: row.updatedAt, requiresGrant });
   }
+  const typesToPublish = types.filter(
+    type => !skippedUnchanged.has(type.slug ?? deriveObjectTypeSlugV1(type.name)),
+  );
   const verified = new Set<string>();
   if (candidates.size) {
-    const conflict = new PublishedBindingReviewError([...candidates.keys()]);
+    const requiredGrantSlugs = [...candidates.entries()]
+      .filter(([, candidate]) => candidate.requiresGrant)
+      .map(([slug]) => slug);
+    const conflictSlugs = requiredGrantSlugs.length ? requiredGrantSlugs : [...candidates.keys()];
+    const candidateMap = Object.fromEntries(
+      [...candidates.entries()].map(([slug, candidate]) => [slug, { id: candidate.id, version: candidate.version }]),
+    );
+    const conflict = new PublishedBindingReviewError(conflictSlugs, {
+      binding,
+      tenantKey,
+      enrollmentId,
+      kind: "grant-required",
+      candidates: candidateMap,
+    });
     if (!enrollmentId) throw conflict;
     const response = await appClient.previewAppObjectTypeManifest(
       binding.appKey,
-      toAppManifestObjectTypes(types),
+      toAppManifestObjectTypes(typesToPublish),
       binding.runtimeTenantId,
     );
-    if (!response.ok) throw conflict;
+    if (!response.ok) {
+      const parsed = await parsePublishedBindingReviewResponse(response);
+      if (parsed && parsed.slugs.length > 0 && parsed.slugs.every(slug => candidates.has(slug))) {
+        throw new PublishedBindingReviewError(parsed.slugs, {
+          binding,
+          tenantKey,
+          enrollmentId,
+          kind: parsed.kind,
+          candidates: candidateMap,
+          definitionIds: parsed.definitionIds,
+        });
+      }
+      throw conflict;
+    }
     const result: unknown = await response.json();
     if (
       !isRecord(result) ||
@@ -1200,11 +1505,20 @@ async function readPublicationCatalog(
         || typeof pin.grantId !== 'string' || !pin.grantId.trim() || typeof pin.changed !== 'boolean') throw conflict;
       verified.add(pin.slug);
     }
-    for (const [slug, candidate] of candidates) {
-      if (candidate.requiresGrant && !verified.has(slug)) throw new PublishedBindingReviewError([slug]);
+    const missingGrantSlugs = [...candidates.entries()]
+      .filter(([slug, candidate]) => candidate.requiresGrant && !verified.has(slug))
+      .map(([slug]) => slug);
+    if (missingGrantSlugs.length) {
+      throw new PublishedBindingReviewError(missingGrantSlugs, {
+        binding,
+        tenantKey,
+        enrollmentId,
+        kind: "grant-required",
+        candidates: candidateMap,
+      });
     }
   }
-  const ordinaryPublishedTypes = types.filter(type =>
+  const ordinaryPublishedTypes = typesToPublish.filter(type =>
     (type.status ?? 'published') === 'published' && !verified.has(type.slug ?? deriveObjectTypeSlugV1(type.name)),
   );
   if (ordinaryPublishedTypes.some(hasLegacyRelationship)) {
@@ -1212,7 +1526,12 @@ async function readPublicationCatalog(
     const response = await appClient.getAppDeletionPlan(ownerTenantId, appKey, runtimeTenantId);
     const plan: unknown = response.ok ? await response.json() : null;
     const claimedRows = rows.filter(row => ordinaryPublishedTypes.some(type => type.name === row.name || type.slug === row.slug));
-    const conflict = new PublishedBindingReviewError(claimedRows.map(row => String(row.slug)));
+    const conflict = new PublishedBindingReviewError(claimedRows.map(row => String(row.slug)), {
+      binding,
+      tenantKey,
+      enrollmentId,
+      kind: "review-required",
+    });
     if (!isRecord(plan) || plan.tenantId !== ownerTenantId || plan.targetTenantId !== runtimeTenantId || plan.appKey !== appKey
       || plan.status !== 'planned' || plan.deletionComplete !== false || !isRecord(plan.enrollmentOwner)
       || plan.enrollmentOwner.tenantId !== ownerTenantId || typeof plan.enrollmentOwner.installId !== 'string'
@@ -1227,7 +1546,7 @@ async function readPublicationCatalog(
       scopes.push(...part.resourceScopes);
     }
     for (const row of claimedRows) {
-      const matches = types.filter(type => type.name === row.name || type.slug === row.slug);
+      const matches = typesToPublish.filter(type => type.name === row.name || type.slug === row.slug);
       const modes = scopes.filter(scope => scope.objectType === row.slug);
       if (matches.length !== 1 || matches[0].name !== row.name || matches[0].slug !== row.slug
         || rows.filter(other => other.name === row.name || other.slug === row.slug).length !== 1
@@ -1236,7 +1555,7 @@ async function readPublicationCatalog(
         || !modes.length || modes.some(scope => scope.ownershipMode !== 'exclusive')) throw conflict;
     }
   }
-  return { docs, verified };
+  return { docs, verified, skippedUnchanged };
 }
 
 function appOwnedStoragePublishGuidance(
@@ -1338,6 +1657,43 @@ export function toAppManifestObjectTypes(
       status: type.status ?? "published",
     };
   });
+}
+
+/** Builds a converged no-op result when all published Object Types are unchanged. */
+function buildUnchangedNoopSeedResult(
+  tenantKey: string,
+  tenantId: string,
+  types: ObjectTypeDefinition[],
+  skippedUnchanged: Set<string>,
+  publishingMode: "app-manifest" | "direct-object-types",
+  appManifestFallbackReason?: string,
+): TypeSeedResult {
+  return {
+    tenantKey,
+    tenantId,
+    created: 0,
+    updated: 0,
+    failed: 0,
+    skipped: skippedUnchanged.size,
+    unchangedObjectTypes: [...skippedUnchanged],
+    publishingMode,
+    ...(appManifestFallbackReason ? { appManifestFallbackReason } : {}),
+    verification: {
+      tenantId,
+      requestedTypes: types.map((type) => type.name),
+      matchedTypes: types.map((type) => type.name),
+      missingTypes: [],
+      driftedTypes: [],
+      createdCount: 0,
+      updatedCount: 0,
+      failedCount: 0,
+      converged: true,
+    },
+    resourceApiSchemaSync: {
+      status: "synced",
+      reason: "unchanged",
+    },
+  };
 }
 
 /** Builds a non-mutating publication plan without claiming platform convergence. */
@@ -1464,8 +1820,10 @@ export async function trySeedViaAppManifestPublish(
   types: ObjectTypeDefinition[],
   runtimeTenantId: string = tenantId,
   allowDirectFallback = true,
+  options?: { manifestTenantKey?: string; enrollmentId?: string },
 ): Promise<TypeSeedPublishOutcome> {
   const splitTenantScope = runtimeTenantId !== tenantId;
+  let resolvedEnrollmentId = options?.enrollmentId;
   if (splitTenantScope) {
     const bindingResponse = await client.getBoundAppProvisioningJobs(tenantKey, runtimeTenantId);
     if (!bindingResponse.ok) {
@@ -1481,7 +1839,11 @@ export async function trySeedViaAppManifestPublish(
       || childTenantIds.some((value) => value !== runtimeTenantId)) {
       throw new Error('app enrollment binding preflight did not match the exact parent, app, and runtime tenant');
     }
+    if (!resolvedEnrollmentId && typeof binding.enrollmentId === "string" && binding.enrollmentId) {
+      resolvedEnrollmentId = binding.enrollmentId;
+    }
   }
+  const manifestTenantKey = options?.manifestTenantKey ?? tenantKey;
   let appManifestRequestShape: TypeSeedResult["appManifestRequestShape"] =
     "explicit-name-and-slug";
   let manifestResponse = await client.saveAppObjectTypeManifest(
@@ -1490,7 +1852,7 @@ export async function trySeedViaAppManifestPublish(
     splitTenantScope ? runtimeTenantId : undefined,
   );
   const provisioningBinding: TypeSeedBinding = { appKey: tenantKey, ownerTenantId: tenantId, runtimeTenantId, appBound: !allowDirectFallback || splitTenantScope };
-  await throwIfTypePublicationBlocked(manifestResponse, provisioningBinding);
+  await throwIfTypePublicationBlocked(manifestResponse, provisioningBinding, manifestTenantKey, resolvedEnrollmentId);
   const manifestFallbackReason = await appObjectTypePublishFallbackReason(
     manifestResponse,
     "save",
@@ -1528,7 +1890,7 @@ export async function trySeedViaAppManifestPublish(
       toAppManifestObjectTypes(types, "name-derived-slug"),
       splitTenantScope ? runtimeTenantId : undefined,
     );
-    await throwIfTypePublicationBlocked(nameDerivedResponse, provisioningBinding);
+    await throwIfTypePublicationBlocked(nameDerivedResponse, provisioningBinding, manifestTenantKey, resolvedEnrollmentId);
     if (nameDerivedResponse.ok) {
       manifestResponse = nameDerivedResponse;
       appManifestRequestShape = "name-derived-slug";
@@ -1557,7 +1919,7 @@ export async function trySeedViaAppManifestPublish(
   const publishResponse = await client.publishAppObjectTypes(
     tenantKey, splitTenantScope ? runtimeTenantId : undefined,
   );
-  await throwIfTypePublicationBlocked(publishResponse, provisioningBinding);
+  await throwIfTypePublicationBlocked(publishResponse, provisioningBinding, manifestTenantKey, resolvedEnrollmentId);
   const publishFallbackReason = await appObjectTypePublishFallbackReason(
     publishResponse,
     "publish",
@@ -1607,19 +1969,61 @@ export async function trySeedViaAppManifestPublish(
   return { result, expectedDefinitions };
 }
 
-async function throwIfTypePublicationBlocked(response: Response, binding: TypeSeedBinding): Promise<void> {
+async function parsePublishedBindingReviewResponse(response: Response): Promise<{
+  slugs: string[];
+  kind: PublishedBindingReviewKind;
+  definitionIds?: Record<string, string>;
+} | null> {
+  if (response.status !== 409) return null;
+  const payload: unknown = await response.clone().json().catch(() => undefined);
+  const detail = isRecord(payload) ? payload.detail ?? payload.error : undefined;
+  const code = isRecord(detail) ? detail.error ?? detail.code : undefined;
+  if (code !== "EAI_PUBLISHED_BINDING_REVIEW_REQUIRED") return null;
+  const details = isRecord(detail) && isRecord(detail.details) ? detail.details : undefined;
+  const issues = details?.objectTypes;
+  const slugs = Array.isArray(issues)
+    ? issues.flatMap(issue => isRecord(issue) && typeof issue.slug === "string" ? [issue.slug] : [])
+    : [];
+  const reasons = Array.isArray(issues)
+    ? issues.flatMap(issue => isRecord(issue) && typeof issue.reason === "string" ? [issue.reason] : [])
+    : [];
+  const missingEvidence = details && isRecord(details.missingOwnershipEvidence)
+    ? details.missingOwnershipEvidence
+    : undefined;
+  const definitionIds = missingEvidence && isRecord(missingEvidence.publishedDefinitionIds)
+    ? Object.fromEntries(
+        Object.entries(missingEvidence.publishedDefinitionIds)
+          .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0),
+      )
+    : undefined;
+  const kind: PublishedBindingReviewKind =
+    reasons.length > 0 && reasons.every(reason => reason === "binding_changed")
+      ? "binding-changed"
+      : "grant-required";
+  return { slugs, kind, definitionIds };
+}
+
+async function throwIfTypePublicationBlocked(
+  response: Response,
+  binding: TypeSeedBinding,
+  tenantKey: string = binding.appKey,
+  enrollmentId?: string,
+): Promise<void> {
   if (response.status !== 409) return;
+  const parsedBindingReview = await parsePublishedBindingReviewResponse(response);
+  if (parsedBindingReview) {
+    throw new PublishedBindingReviewError(parsedBindingReview.slugs, {
+      binding,
+      tenantKey,
+      enrollmentId,
+      kind: parsedBindingReview.kind,
+      definitionIds: parsedBindingReview.definitionIds,
+    });
+  }
   const payload: unknown = await response.clone().json().catch(() => undefined);
   const detail = isRecord(payload) ? payload.detail ?? payload.error : undefined;
   const code = isRecord(detail) ? detail.error ?? detail.code : undefined;
   const message = isRecord(detail) ? detail.message : detail;
-  if (code === "EAI_PUBLISHED_BINDING_REVIEW_REQUIRED") {
-    const issues = isRecord(detail) && isRecord(detail.details) ? detail.details.objectTypes : undefined;
-    const slugs = Array.isArray(issues)
-      ? issues.flatMap(issue => isRecord(issue) && typeof issue.slug === "string" ? [issue.slug] : [])
-      : [];
-    throw new PublishedBindingReviewError(slugs);
-  }
   if (code === 'EAI_PROVISION_REQUIRED_FOR_TYPES'
     || (typeof message === 'string' && /^App resources must be provisioned before publishing object types\.?$/i.test(message))) {
     throw new TypeSeedPreflightError(binding, 'App resources must be provisioned before publishing Object Types.');
@@ -1634,9 +2038,10 @@ export async function publishAppObjectTypesForRuntime(
   runtimeTenantId: string,
   types: ObjectTypeDefinition[],
   allowDirectFallback = true,
+  options?: { manifestTenantKey?: string; enrollmentId?: string },
 ): Promise<TypeSeedPublishOutcome> {
   const outcome = await trySeedViaAppManifestPublish(
-    appClient, tenantKey, appTenantId, types, runtimeTenantId, allowDirectFallback,
+    appClient, tenantKey, appTenantId, types, runtimeTenantId, allowDirectFallback, options,
   );
   if (outcome.result) {
     outcome.result.resourceApiSchemaSync = await waitForResourceApiSchemaVisibility(
@@ -2360,17 +2765,24 @@ Examples:
       let binding: TypeSeedBinding;
       let client: PlatformAPIClient;
       let appClient: PlatformAPIClient;
+      let enrollmentId: string | undefined;
       let verified: Set<string>;
+      let skippedUnchanged: Set<string>;
       try {
         binding = await resolveTypeSeedBinding(root, tenantKey, tenantId, options.appTenantId);
         client = new PlatformAPIClient(publicApiUrl, tenantId);
         appClient =
           binding.ownerTenantId === tenantId ? client : new PlatformAPIClient(publicApiUrl, binding.ownerTenantId);
-        const enrollmentId = await checkTypeSeedPreflight(appClient, binding);
-        ({ verified } = await readPublicationCatalog(client, binding, types, appClient, enrollmentId));
+        enrollmentId = await checkTypeSeedPreflight(appClient, binding);
+        ({ verified, skippedUnchanged } = await readPublicationCatalog(client, binding, types, appClient, enrollmentId, tenantKey));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (options.format !== 'json') out.error(message);
+        if (options.format !== 'json') {
+          out.error(message);
+          if (error instanceof PublishedBindingReviewError) {
+            out.info(`Next action: ${error.nextAction}`);
+          }
+        }
         jsonResults.push({
           tenantKey,
           tenantId,
@@ -2379,15 +2791,21 @@ Examples:
           updated: 0,
           failed: types.length,
           error: message,
-          ...(error instanceof TypeSeedPreflightError || error instanceof PublishedBindingReviewError
-            ? { errorCode: error.code }
-            : {}),
+          ...(error instanceof PublishedBindingReviewError
+            ? { errorCode: error.code, nextAction: error.nextAction }
+            : error instanceof TypeSeedPreflightError
+              ? { errorCode: error.code }
+              : {}),
         });
         continue;
       }
 
+      const typesToPublish = types.filter(
+        (type) => !skippedUnchanged.has(type.slug ?? deriveObjectTypeSlugV1(type.name)),
+      );
+
       const tenantScopedStorageIssues = collectTypeStorageValidationIssues(
-        { [binding.appKey]: types.filter(type=>!verified.has(type.slug ?? deriveObjectTypeSlugV1(type.name))) },
+        { [binding.appKey]: typesToPublish.filter(type=>!verified.has(type.slug ?? deriveObjectTypeSlugV1(type.name))) },
         { tenantIdsByKey: { [binding.appKey]: tenantId } },
       );
       if (tenantScopedStorageIssues.length > 0) {
@@ -2429,12 +2847,19 @@ Examples:
         const dryRunResult = buildTypeSeedDryRunResult(
           tenantKey,
           tenantId,
-          types,
+          typesToPublish,
         );
+        if (skippedUnchanged.size > 0) {
+          dryRunResult.skipped = skippedUnchanged.size;
+          dryRunResult.unchangedObjectTypes = [...skippedUnchanged];
+        }
         dryRunResult.preflight = { ready: true, appKey: binding.appKey, ownerTenantId: binding.ownerTenantId, runtimeTenantId: tenantId };
         if (options.format !== "json") {
-          for (const type of types) {
+          for (const type of typesToPublish) {
             out.info(`Would publish: ${chalk.cyan(type.name)}`);
+          }
+          for (const slug of skippedUnchanged) {
+            out.info(`Unchanged (skipped): ${chalk.dim(slug)}`);
           }
           out.info(
             `App manifest request shape: ${chalk.cyan("explicit-name-and-slug")}`,
@@ -2442,6 +2867,27 @@ Examples:
           out.info("Dry run — no changes made");
         }
         jsonResults.push(dryRunResult);
+        continue;
+      }
+
+      if (typesToPublish.length === 0) {
+        const noopResult = buildUnchangedNoopSeedResult(
+          tenantKey,
+          tenantId,
+          types,
+          skippedUnchanged,
+          "app-manifest",
+        );
+        if (options.format !== "json") {
+          out.info(
+            `All ${skippedUnchanged.size} published Object Type(s) are unchanged — no updates needed.`,
+          );
+          out.success(
+            `Verification: converged (${types.length}/${types.length} published remotely)`,
+          );
+          out.blank();
+        }
+        jsonResults.push(noopResult);
         continue;
       }
 
@@ -2458,12 +2904,22 @@ Examples:
           binding.appKey,
           binding.ownerTenantId,
           tenantId,
-          types,
-          !binding.appBound && !dedicatedPostgres && !types.some(hasLegacyRelationship),
+          typesToPublish,
+          !binding.appBound && !dedicatedPostgres && !typesToPublish.some(hasLegacyRelationship),
+          { manifestTenantKey: tenantKey, enrollmentId },
         );
         if (appPublishOutcome.result) {
+          if (skippedUnchanged.size > 0) {
+            appPublishOutcome.result.skipped = skippedUnchanged.size;
+            appPublishOutcome.result.unchangedObjectTypes = [...skippedUnchanged];
+          }
           if (options.format !== "json") {
             out.info("Published via app object-type manifest");
+            if (skippedUnchanged.size > 0) {
+              out.info(
+                `Skipped ${skippedUnchanged.size} unchanged published Object Type(s): ${[...skippedUnchanged].join(", ")}`,
+              );
+            }
             out.info(
               `Result: ${chalk.green(`${appPublishOutcome.result.created} created`)}, ${chalk.cyan(`${appPublishOutcome.result.updated} updated`)}, ${chalk.red(`${appPublishOutcome.result.failed} failed`)}`,
             );
@@ -2509,6 +2965,9 @@ Examples:
         const message = err instanceof Error ? err.message : String(err);
         if (options.format !== "json") {
           out.error(message);
+          if (err instanceof PublishedBindingReviewError) {
+            out.info(`Next action: ${err.nextAction}`);
+          }
         }
         jsonResults.push({
           tenantKey,
@@ -2518,7 +2977,11 @@ Examples:
           failed: types.length,
           publishingMode: "app-manifest",
           error: message,
-          ...(err instanceof TypeSeedPreflightError || err instanceof PublishedBindingReviewError ? { errorCode: err.code } : {}),
+          ...(err instanceof PublishedBindingReviewError
+            ? { errorCode: err.code, nextAction: err.nextAction }
+            : err instanceof TypeSeedPreflightError
+              ? { errorCode: err.code }
+              : {}),
           verification: {
             tenantId,
             requestedTypes: types.map((type) => type.name),
@@ -2534,19 +2997,59 @@ Examples:
         continue;
       }
 
+      let directTypes: ObjectTypeDefinition[];
       try {
-        const reviewed = await readPublicationCatalog(client, binding, types, appClient);
-        if (reviewed.verified.size) throw new PublishedBindingReviewError([...reviewed.verified]);
+        const reviewed = await readPublicationCatalog(client, binding, typesToPublish, appClient, undefined, tenantKey);
+        if (reviewed.verified.size) {
+          throw new PublishedBindingReviewError([...reviewed.verified], {
+            binding,
+            tenantKey,
+            kind: "grant-required",
+          });
+        }
+        for (const slug of reviewed.skippedUnchanged) skippedUnchanged.add(slug);
+        directTypes = typesToPublish.filter(
+          (type) => !reviewed.skippedUnchanged.has(type.slug ?? deriveObjectTypeSlugV1(type.name)),
+        );
         remoteDocs = reviewed.docs;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (options.format !== "json") out.error(message);
+        if (options.format !== "json") {
+          out.error(message);
+          if (error instanceof PublishedBindingReviewError) {
+            out.info(`Next action: ${error.nextAction}`);
+          }
+        }
         jsonResults.push({ tenantKey, tenantId, created: 0, updated: 0, failed: types.length, error: message,
-          ...(error instanceof PublishedBindingReviewError ? { errorCode: error.code } : {}) });
+          ...(error instanceof PublishedBindingReviewError
+            ? { errorCode: error.code, nextAction: error.nextAction }
+            : {}) });
         continue;
       }
 
-      for (const type of types) {
+      if (directTypes.length === 0) {
+        const noopResult = buildUnchangedNoopSeedResult(
+          tenantKey,
+          tenantId,
+          types,
+          skippedUnchanged,
+          "direct-object-types",
+          appManifestFallbackReason,
+        );
+        if (options.format !== "json") {
+          out.info(
+            `All ${skippedUnchanged.size} published Object Type(s) are unchanged — no updates needed.`,
+          );
+          out.success(
+            `Verification: converged (${types.length}/${types.length} published remotely)`,
+          );
+          out.blank();
+        }
+        jsonResults.push(noopResult);
+        continue;
+      }
+
+      for (const type of directTypes) {
         const typeSpinner =
           options.format === "json" ? null : ora(`  ${type.name}`).start();
 
@@ -2701,7 +3204,7 @@ Examples:
         verification = await verifyTypeSeedConvergenceWithRetry(
           client,
           tenantId,
-          types.map((type) => type.name),
+          directTypes.map((type) => type.name),
           {
             createdCount: created,
             updatedCount: updated,
@@ -2716,9 +3219,9 @@ Examples:
         const message = err instanceof Error ? err.message : String(err);
         verification = {
           tenantId,
-          requestedTypes: types.map((type) => type.name),
+          requestedTypes: directTypes.map((type) => type.name),
           matchedTypes: [],
-          missingTypes: types.map((type) => type.name),
+          missingTypes: directTypes.map((type) => type.name),
           driftedTypes: [],
           createdCount: created,
           updatedCount: updated,
@@ -2734,11 +3237,11 @@ Examples:
         resourceApiSchemaSync = await summarizeResourceApiSchemaSync(
           await client.syncStorageSchema({
             dryRun: false,
-            objectTypes: types.map((type) => type.slug!),
+            objectTypes: directTypes.map((type) => type.slug!),
           }),
-          types.map((type) => type.slug!),
+          directTypes.map((type) => type.slug!),
         );
-        resourceApiSchemaSync = await waitForResourceApiSchemaVisibility(client, tenantId, types.map(type => type.slug!), resourceApiSchemaSync, { expectedDefinitions: types });
+        resourceApiSchemaSync = await waitForResourceApiSchemaVisibility(client, tenantId, directTypes.map(type => type.slug!), resourceApiSchemaSync, { expectedDefinitions: directTypes });
         if (isBlockingResourceApiSchemaSyncStatus(optionalString(resourceApiSchemaSync?.status))) verification.converged = false;
       }
 
@@ -2776,6 +3279,9 @@ Examples:
         created,
         updated,
         failed,
+        ...(skippedUnchanged.size > 0
+          ? { skipped: skippedUnchanged.size, unchangedObjectTypes: [...skippedUnchanged] }
+          : {}),
         verification,
         publishingMode: "direct-object-types",
         resourceApiSchemaSync,

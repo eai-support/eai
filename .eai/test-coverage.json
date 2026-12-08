@@ -571,6 +571,7 @@
             "src/commands/provision.ts",
             "src/commands/types.ts",
             "specs/3704-published-postgres-bindings.md",
+            "specs/3834-types-seed-unchanged-binding.md",
             "src/commands/init.ts",
             "src/lib/type-seed-preflight.ts",
             "src/lib/eai-managed-template-requirement.ts",
