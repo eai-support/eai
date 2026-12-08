@@ -531,15 +531,18 @@ esac
     vi.stubGlobal('fetch', fetchMock);
 
     try {
-      const result = await runDeployDoctor('https://app.example.com', {
+      const strictResult = await runDeployDoctor('https://app.example.com', {
         environment: {
           EAI_TENANT_ID: 'tenant-id',
           EAI_ENVIRONMENT: 'production',
           EAI_CONFIG_HASH: 'config-hash',
         },
+        requireAuthenticatedReadiness: true,
       });
 
-      expect(result.checks).toEqual(
+      expect(strictResult.status).toBe('fail');
+      expect(strictResult.authenticatedReadiness).toBe(false);
+      expect(strictResult.checks).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             name: 'readiness',
@@ -550,6 +553,130 @@ esac
         ]),
       );
       expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/eai/readiness'))).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test('skips TenantInfra readiness probe in local developer CLI runs without failing verdict (3815-deploy-doctor-custom-apps:AC-2)', async () => {
+    const root = await createRuntimeProject();
+    await addProtectedReadinessSmoke(root);
+    const originalCwd = process.cwd();
+    process.chdir(root);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/auth/providers')) {
+        return new Response(JSON.stringify({ entra: { id: 'entra' } }), { status: 200 });
+      }
+      if (url.endsWith('/api/eai/config')) {
+        return new Response(JSON.stringify({
+          tenants: { boardapp: { tenantId: 'tenant-id', workflowId: 'workflow-id' } },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const localResult = await runDeployDoctor('https://app.example.com', {
+        environment: {
+          EAI_TENANT_ID: 'tenant-id',
+          EAI_ENVIRONMENT: 'production',
+          EAI_CONFIG_HASH: 'config-hash',
+        },
+      });
+
+      expect(localResult.status).toBe('pass');
+      expect(localResult.authenticatedReadiness).toBe(false);
+      expect(localResult.summary.skip).toBe(1);
+      expect(localResult.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'readiness',
+            status: 'skip',
+            category: 'authenticated_probe_not_available',
+            message: expect.stringContaining('EAI_READINESS_PROBE_TOKEN'),
+          }),
+        ]),
+      );
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/eai/readiness'))).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test('passes runtime-config without workflowId for custom CLI apps while requiring tenantId (3815-deploy-doctor-custom-apps:AC-1)', async () => {
+    const root = await createRuntimeProject();
+    await addProtectedReadinessSmoke(root);
+    await writeFile(
+      join(root, '.env.local'),
+      [
+        'TENANT_KEYS=trust-administration-v2',
+        'TENANT_TRUST_ADMINISTRATION_V2_ID=2ad0094c-1baf-8efd-7c4e-84cc9b4fa66b',
+        'WORKFLOW_TRUST_ADMINISTRATION_V2_ID=',
+      ].join('\n'),
+    );
+    const originalCwd = process.cwd();
+    process.chdir(root);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/health')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        if (url.endsWith('/api/auth/providers')) {
+          return new Response(JSON.stringify({ 'microsoft-entra-id': { id: 'microsoft-entra-id' } }), { status: 200 });
+        }
+        if (url.endsWith('/api/eai/config')) {
+          return new Response(
+            JSON.stringify({ tenants: { 'trust-administration-v2': { tenantId: '2ad0094c-1baf-8efd-7c4e-84cc9b4fa66b' } } }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    );
+
+    try {
+      const passing = await runDeployDoctor('https://app.example.com', { environment: {} });
+      expect(passing.status).toBe('pass');
+      expect(passing.authenticatedReadiness).toBe(false);
+      expect(passing.summary.fail).toBe(0);
+      expect(passing.summary.skip).toBe(1);
+      expect(passing.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'runtime-config', status: 'pass', httpStatus: 200 }),
+          expect.objectContaining({ name: 'readiness', status: 'skip', category: 'authenticated_probe_not_available' }),
+        ]),
+      );
+
+      // Still fails when tenantId is missing for a custom CLI app.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url.endsWith('/api/auth/providers')) {
+            return new Response(JSON.stringify({ entra: { id: 'entra' } }), { status: 200 });
+          }
+          if (url.endsWith('/api/eai/config')) {
+            return new Response(
+              JSON.stringify({ tenants: { 'trust-administration-v2': { tenantId: '' } } }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }),
+      );
+      const missingTenant = await runDeployDoctor('https://app.example.com', { environment: {} });
+      expect(missingTenant.status).toBe('fail');
+      expect(missingTenant.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'runtime-config',
+            status: 'fail',
+            category: 'tenant_workflow_config',
+            message: expect.stringContaining('tenantId'),
+          }),
+        ]),
+      );
     } finally {
       process.chdir(originalCwd);
       await rm(root, { recursive: true, force: true });

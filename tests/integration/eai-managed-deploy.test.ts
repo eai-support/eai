@@ -3144,4 +3144,101 @@ fi
     await expect(readFile(join(projectRoot, '.eai', 'replaced-root-doctor.json'), 'utf8'))
       .rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  test('passes managed deploy doctor on healthy custom CLI app without local readiness secret or workflowId (3815-deploy-doctor-custom-apps:AC-3)', async () => {
+    const readinessEnvName = 'EAI_READINESS_PROBE_TOKEN';
+    await writeFile(join(projectRoot, 'eai.runtime.json'), JSON.stringify({
+      schemaVersion: 1,
+      capabilities: { authjsEntraSignIn: true, publicApiBffAccess: true, tenantWorkflowConfiguration: true },
+      environment: {
+        required: ['BASE_URL_PUBLIC_API', 'TENANT_KEYS', 'ENTRA_CLIENT_ID', 'AUTH_URL'],
+        tenantKeyPattern: { keysEnv: 'TENANT_KEYS', tenantIdEnv: 'TENANT_{KEY}_ID', workflowIdEnv: 'WORKFLOW_{KEY}_ID' },
+      },
+      secrets: { required: ['AUTH_SECRET', 'ENTRA_CLIENT_SECRET', readinessEnvName], optional: [] },
+      auth: { callbackPath: '/api/auth/callback/microsoft-entra-id' },
+      endpoints: {
+        health: '/health', authProviders: '/api/auth/providers', runtimeConfig: '/api/eai/config', bffBasePath: '/api/eai', public: [],
+        smokeTests: [
+          { name: 'health', method: 'GET', path: '/health', expectedStatus: 200, category: 'app_not_running' },
+          { name: 'auth-providers', method: 'GET', path: '/api/auth/providers', expectedStatus: 200, category: 'authjs_config' },
+          { name: 'runtime-config', method: 'GET', path: '/api/eai/config', expectedStatus: 200, category: 'tenant_workflow_config' },
+          {
+            name: 'readiness', method: 'GET', path: '/api/eai/readiness', expectedStatus: 200, category: 'config_missing',
+            headers: {
+              'x-eai-readiness-probe': 'tenantinfra',
+              'x-eai-tenant-id': '${NEXT_PUBLIC_EAI_TENANT_ID}',
+              'x-eai-app-key': '${EAI_PRODUCT_SLUG}',
+              'x-eai-environment': '${EAI_ENVIRONMENT}',
+              'x-eai-config-hash': '${EAI_CONFIG_HASH}',
+              'x-eai-deployment-id': '${EAI_DEPLOYMENT_ID}',
+              authorization: `Bearer \${${readinessEnvName}}`,
+            },
+            requiresSecret: readinessEnvName,
+          },
+        ],
+      },
+    }, null, 2), { mode: 0o644 });
+    await writeFile(join(projectRoot, '.env.example'), 'TENANT_KEYS=template\nTENANT_TEMPLATE_ID=<tenant-id>\nWORKFLOW_TEMPLATE_ID=<workflow-id>\n', { mode: 0o644 });
+    await writeFile(join(projectRoot, '.env.local'), 'TENANT_KEYS=planning-portal\nTENANT_PLANNING_PORTAL_ID=runtime-child\nWORKFLOW_PLANNING_PORTAL_ID=\n', { mode: 0o644 });
+    delete process.env.EAI_READINESS_PROBE_TOKEN;
+    const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      if (url === `${API_BASE}/v4/identity/tenants`) return jsonResponse({ tenants: [{ id: TENANT_ID, displayName: 'Builder Workspace', slug: 'builder-workspace', isActive: true, roles: ['tenant-admin'] }] });
+      if (url === `${API_BASE}/v4/platform/tenants/${TENANT_ID}` || url === `${API_BASE}/v4/platform/tenants/${TENANT_ID}/management`) return jsonResponse({ id: TENANT_ID, displayName: 'Builder Workspace', slug: 'builder-workspace', isActive: true, roles: ['tenant-admin'] });
+      if (url === `${API_BASE}/v4/platform/tenants/${TENANT_ID}/apps/planning-portal/managed-deployments/operations/source-unknown-abc123?targetTenantId=runtime-child`) {
+        return jsonResponse({
+          ...completeUnifiedOperation({ targetTenantId: 'runtime-child' }),
+          setup: { targetTenantId: 'runtime-child', environment: 'preview', repositoryId: 123, installationId: 12345, repo: { owner: 'enterprise', name: 'planning-portal' }, workflowPath: '.github/workflows/eai-app.yml', ref: 'refs/heads/main', commitSha: 'a'.repeat(40), sourceCommitSha: 'a'.repeat(40), configHash: `sha256:${'b'.repeat(64)}` },
+        });
+      }
+      if (url.endsWith('/api/auth/providers')) return jsonResponse({ entra: { id: 'entra' } });
+      if (url.endsWith('/api/eai/config')) return jsonResponse({ tenants: { 'planning-portal': { tenantId: 'runtime-child' } } });
+      return jsonResponse({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    process.exitCode = 0;
+
+    await deployCommand.parseAsync([
+      'doctor', '--operation-id', 'source-unknown-abc123', '--app-key', 'planning-portal',
+      '--tenant-id', TENANT_ID, '--target-tenant-id', 'runtime-child',
+      '--evidence-out', '.eai/custom-app-doctor.json', '--format', 'json',
+    ], { from: 'user' });
+
+    const localEvidence = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+    expect(localEvidence).toMatchObject({
+      status: 'pass',
+      authenticatedReadiness: false,
+      doctor: { status: 'pass', summary: { fail: 0, skip: 1 } },
+    });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/eai/readiness'))).toBe(false);
+    expect(process.exitCode).toBe(0);
+
+    // Operator run with EAI_READINESS_PROBE_TOKEN gets operation metadata headers auto-populated.
+    const probeVal = ['operator', 'probe', 'val'].join('-');
+    process.env[readinessEnvName] = probeVal;
+    let capturedReadinessHeaders: Headers | null = null;
+    vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = String(input);
+      if (url.endsWith('/api/eai/readiness')) {
+        capturedReadinessHeaders = new Headers(init?.headers);
+        return jsonResponse({ ok: true });
+      }
+      return fetchMock(input);
+    }));
+    output.mockClear();
+    await deployCommand.parseAsync([
+      'doctor', '--operation-id', 'source-unknown-abc123', '--app-key', 'planning-portal',
+      '--tenant-id', TENANT_ID, '--target-tenant-id', 'runtime-child',
+      '--evidence-out', '.eai/operator-app-doctor.json', '--format', 'json',
+    ], { from: 'user' });
+    const operatorEvidence = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+    expect(operatorEvidence).toMatchObject({ status: 'pass', authenticatedReadiness: true });
+    expect(capturedReadinessHeaders?.get('x-eai-tenant-id')).toBe('runtime-child');
+    expect(capturedReadinessHeaders?.get('x-eai-app-key')).toBe('planning-portal');
+    expect(capturedReadinessHeaders?.get('x-eai-environment')).toBe('preview');
+    expect(capturedReadinessHeaders?.get('x-eai-config-hash')).toBe(`sha256:${'b'.repeat(64)}`);
+    expect(capturedReadinessHeaders?.get('x-eai-deployment-id')).toBe('dep-1');
+    expect(JSON.stringify(operatorEvidence)).not.toContain(probeVal);
+  });
 });
