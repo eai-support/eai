@@ -60,8 +60,12 @@ function sanitizedRecoveryErrorMessage(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
   const rawMessage = (parsed as Record<string, unknown>).message;
   if (typeof rawMessage !== "string") return undefined;
-  // SECURITY: redact credentials and strip terminal/bidi/control sequences before surfacing Portal 4xx text.
-  const sanitized = stripVTControlCharacters(redactSupportText(rawMessage, sensitiveValues))
+  // SECURITY: strip terminal escapes and C0/C1/format controls before redaction so SGR/bidi/zero-width
+  // sequences cannot split credential tokens or keys and reassemble after stripping.
+  const preCleaned = stripVTControlCharacters(rawMessage)
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(CONTROL_CHARACTERS, "");
+  const sanitized = stripVTControlCharacters(redactSupportText(preCleaned, sensitiveValues))
     .replace(/[\r\n\t]+/g, " ")
     .replace(CONTROL_CHARACTERS, "")
     .replace(/\s+/g, " ")
