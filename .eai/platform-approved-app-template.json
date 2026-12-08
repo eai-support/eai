@@ -3,8 +3,8 @@
   "description": "Reviewed Infra2025 template pins for hosted TEST and PROD. Record a region in bundledTemplateEnvironments after verifying that it approves the exact bundled version and commit. Staged rollouts can record a subset. Publishing requires all six regions.",
   "source": {
     "repository": "enterpriseaigroup/Infra2025",
-    "ref": "9ccd327f4c300627f4f1e0ae7691acfd90e60e63",
-    "verifiedAt": "2026-12-02",
+    "ref": "1df03eeec06b1cb013ed41d688846a0113dea446",
+    "verifiedAt": "2026-12-08",
     "files": [
       "config/app-config/test-ae.json",
       "config/app-config/test-cc.json",
@@ -21,28 +21,28 @@
   },
   "environments": {
     "test-ae": {
-      "version": "v1.0.27",
-      "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
+      "version": "v1.0.31",
+      "commit": "80be06483771d6fa65e0365b3da7d224084bc615"
     },
     "test-cc": {
-      "version": "v1.0.27",
-      "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
+      "version": "v1.0.31",
+      "commit": "80be06483771d6fa65e0365b3da7d224084bc615"
     },
     "test-swc": {
+      "version": "v1.0.31",
+      "commit": "80be06483771d6fa65e0365b3da7d224084bc615"
+    },
+    "prod-ae": {
       "version": "v1.0.27",
       "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
     },
-    "prod-ae": {
-      "version": "v1.0.23",
-      "commit": "bdda42e6c250a40a4a4286ae537f4aa51e3b4435"
-    },
     "prod-cc": {
-      "version": "v1.0.23",
-      "commit": "bdda42e6c250a40a4a4286ae537f4aa51e3b4435"
+      "version": "v1.0.27",
+      "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
     },
     "prod-gwc": {
-      "version": "v1.0.23",
-      "commit": "bdda42e6c250a40a4a4286ae537f4aa51e3b4435"
+      "version": "v1.0.27",
+      "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
     }
   },
   "bundledTemplateEnvironments": [

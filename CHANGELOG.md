@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Bundle template v1.0.31, which adds company sign-in for apps: the deploy
+  workflow and evidence collector send the app's `EAI_COMPANY_SIGN_IN_ENABLED`
+  and `EAI_TENANT_MODE` settings. DEV and TEST select v1.0.31; PROD stays on
+  v1.0.27, so no release is published from this change.
+
 - Add repeatable `--allow-ignored-file` approval for exact Git-ignored paths in
   EAI-managed deployment and source validation. Unapproved paths block upload,
   and approved files still go through credential checks.
