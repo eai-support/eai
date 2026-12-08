@@ -8,6 +8,7 @@ import chalk from 'chalk';
 import { parseApiError, validateDocumentUploadContext, type DocumentUploadContext } from '../lib/api.js';
 import { makeSpinner, resolveCommandContext } from '../lib/context.js';
 import * as out from '../lib/output.js';
+import { normalizeCredentialKey } from '../lib/support-redaction.js';
 import { isRecord } from '../lib/utils.js';
 import { ContentUnderstandingError } from '../lib/content-understanding-manifest.js';
 import { readContentUnderstandingResponse, requireWaitTimeout } from '../lib/content-understanding-client.js';
@@ -73,10 +74,14 @@ export interface DocumentResponseError {
   readonly acceptedFormats: readonly string[];
 }
 
+function sanitizeUpstreamText(value: string): string {
+  return out.redactSensitiveText(normalizeCredentialKey(value)).trim();
+}
+
 function readBoundedString(value: unknown, maxLength = 512): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed.slice(0, maxLength) : undefined;
+  const sanitized = sanitizeUpstreamText(value);
+  return sanitized ? sanitized.slice(0, maxLength) : undefined;
 }
 
 function readStringArray(value: unknown): string[] {
@@ -126,19 +131,24 @@ function hasExplicitTopLevelMessage(body: Record<string, unknown>, payload: Reco
     readBoundedString(payload.message)
     || readBoundedString(body.detail)
     || readBoundedString(payload.details)
-    || (isRecord(payload.details) && readBoundedString(payload.details.message)),
+    || (isRecord(payload.details) && readBoundedString(payload.details.message))
+    || (Array.isArray(body.invalidFields) && body.invalidFields.length > 0)
+    || (Array.isArray(body.detail) && body.detail.length > 0),
   );
 }
 
 export async function readDocumentErrorDetails(response: Response): Promise<DocumentResponseError> {
   const parsed = await parseApiError(response);
-  const baseFormatted = [parsed.code, parsed.message]
+  const parsedCode = parsed.code ? sanitizeUpstreamText(parsed.code) || undefined : undefined;
+  const parsedMessage = sanitizeUpstreamText(parsed.message);
+  const fallbackMessage = sanitizeUpstreamText(response.statusText || `HTTP ${response.status}`);
+  const baseFormatted = [parsedCode, parsedMessage || fallbackMessage]
     .filter((value): value is string => Boolean(value))
     .join(': ');
 
   if (response.status === 422 || !parsed.bodyText) {
     return {
-      ...(parsed.code ? { code: parsed.code } : {}),
+      ...(parsedCode ? { code: parsedCode } : {}),
       message: baseFormatted,
       documents: [],
       supportedExtensions: [],
@@ -152,7 +162,7 @@ export async function readDocumentErrorDetails(response: Response): Promise<Docu
     body = JSON.parse(parsed.bodyText);
   } catch {
     return {
-      ...(parsed.code ? { code: parsed.code } : {}),
+      ...(parsedCode ? { code: parsedCode } : {}),
       message: baseFormatted,
       documents: [],
       supportedExtensions: [],
@@ -163,7 +173,7 @@ export async function readDocumentErrorDetails(response: Response): Promise<Docu
 
   if (!isRecord(body)) {
     return {
-      ...(parsed.code ? { code: parsed.code } : {}),
+      ...(parsedCode ? { code: parsedCode } : {}),
       message: baseFormatted,
       documents: [],
       supportedExtensions: [],
@@ -173,7 +183,7 @@ export async function readDocumentErrorDetails(response: Response): Promise<Docu
   }
 
   const payload = isRecord(body.detail) ? body.detail : body;
-  const code = parsed.code ?? readBoundedString(payload.error, 128);
+  const code = parsedCode ?? readBoundedString(payload.error, 128);
   const documents = extractDocumentErrors(payload.documents ?? body.documents);
   const supportedExtensions = readStringArray(
     payload.supportedExtensions ?? payload.supported_extensions ?? payload.allowedExtensions ?? payload.allowed_extensions,
@@ -188,17 +198,19 @@ export async function readDocumentErrorDetails(response: Response): Promise<Docu
   const explicitMessage = hasExplicitTopLevelMessage(body, payload);
   const docSummaries = documents.map(formatDocumentErrorSummary);
   const parts: string[] = [];
-  if (explicitMessage && parsed.message) {
-    parts.push(parsed.message);
+  if (explicitMessage && parsedMessage) {
+    parts.push(parsedMessage);
     for (let index = 0; index < documents.length; index += 1) {
-      if (!parsed.message.includes(documents[index].error)) {
+      if (!parsedMessage.includes(documents[index].error)) {
         parts.push(docSummaries[index]);
       }
     }
   } else if (docSummaries.length > 0) {
     parts.push(docSummaries.join('; '));
-  } else if (parsed.message) {
-    parts.push(parsed.message);
+  } else if (parsedMessage) {
+    parts.push(parsedMessage);
+  } else if (fallbackMessage) {
+    parts.push(fallbackMessage);
   }
 
   let detailMessage = parts.join('; ');
@@ -443,7 +455,7 @@ addUploadOptions(docsCommand
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (options.format === 'json') out.json({ ok: false, error: { message } });
-      else if (spinner) spinner.fail(message);
+      else if (spinner) spinner.fail(out.redactSensitiveText(message));
       else out.error(message);
       process.exitCode = 1;
     }
@@ -495,7 +507,7 @@ addUploadOptions(docsCommand
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (options.format === 'json') out.json({ ok: false, error: { message } });
-      else if (spinner) spinner.fail(message);
+      else if (spinner) spinner.fail(out.redactSensitiveText(message));
       else out.error(message);
       process.exitCode = 1;
     }
@@ -513,13 +525,13 @@ docsCommand
     try {
       const res = await client.indexDocument(documentId);
       if (!res.ok) {
-        spinner.fail(await readResponseError(res));
+        spinner.fail(out.redactSensitiveText(await readResponseError(res)));
         process.exit(1);
       }
 
       spinner.succeed(`Indexed document ${chalk.dim(documentId)} for RAG`);
     } catch (err) {
-      spinner.fail(err instanceof Error ? err.message : String(err));
+      spinner.fail(out.redactSensitiveText(err instanceof Error ? err.message : String(err)));
       process.exit(1);
     }
   });
