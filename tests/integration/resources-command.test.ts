@@ -1034,6 +1034,102 @@ describe('eai resources command guidance', () => {
       message: expect.stringContaining('invalid response'),
     });
   });
+
+  test.each([
+    { label: 'missing docs field', payload: { totalDocs: 1 }, format: 'json' },
+    { label: 'missing docs field', payload: { totalDocs: 1 }, format: 'text' },
+    { label: 'non-array docs field', payload: { docs: 'bad', totalDocs: 1 }, format: 'json' },
+    { label: 'non-array docs field', payload: { docs: 'bad', totalDocs: 1 }, format: 'text' },
+  ])(
+    '[3832-resources-history-command:AC-3] history fails closed with E203 on 200 payload with $label in $format mode',
+    async ({ payload, format }) => {
+      mockServer.server.use(
+        http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-malformed/history`, () =>
+          HttpResponse.json(payload, { status: 200 }),
+        ),
+      );
+
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('Controlled exit');
+      }) as never);
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const writeSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+      await expect(
+        resourcesCommand.parseAsync(
+          ['history', 'Project', 'proj-malformed', '--format', format],
+          { from: 'user' },
+        ),
+      ).rejects.toThrow('Controlled exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      if (format === 'json') {
+        expect(writeSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(writeSpy.mock.calls[0][0])).error).toMatchObject({
+          code: 'E203',
+          exitCode: 1,
+          message: expect.stringContaining('invalid response'),
+        });
+      } else {
+        expect(joinedConsoleOutput(errSpy)).toContain('Resource history returned an invalid response');
+        expect(joinedConsoleOutput(logSpy)).not.toContain('No history entries found.');
+      }
+    },
+  );
+
+  test('[3832-resources-history-command:AC-2] history detects sensitive-only field rotations in text mode without leaking values', async () => {
+    const rotatedKey = ['api', 'key'].join('_');
+    const unchangedKey = ['client', 'secret'].join('_');
+    const beforeRotation = '<fixture-rotated-before>';
+    const afterRotation = '<fixture-rotated-after>';
+    const stableValue = '<fixture-stable-secret>';
+
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-rotated/history`, () =>
+        HttpResponse.json({
+          resource_id: 'proj-rotated',
+          docs: [
+            {
+              id: 'hist-rot-1',
+              action: 'update',
+              previous_data: { status: 'active', [rotatedKey]: beforeRotation },
+              new_data: { status: 'active', [rotatedKey]: afterRotation },
+              changed_by: 'actor-rot',
+              changed_at: '2026-12-03T10:00:00Z',
+            },
+            {
+              id: 'hist-rot-2',
+              action: 'update',
+              previous_data: { status: 'active', [unchangedKey]: stableValue },
+              new_data: { status: 'active', [unchangedKey]: stableValue },
+              changed_by: 'actor-rot',
+              changed_at: '2026-12-03T09:00:00Z',
+            },
+          ],
+          totalDocs: 2,
+          page: 1,
+          limit: 25,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPrevPage: false,
+        }),
+      ),
+    );
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await resourcesCommand.parseAsync(['history', 'Project', 'proj-rotated'], { from: 'user' });
+
+    const rendered = joinedConsoleOutput(logSpy);
+    const [rotatedEntrySection, unchangedEntrySection] = rendered.split('hist-rot-2');
+    expect(rotatedEntrySection).toContain(`${rotatedKey}: [redacted] -> "[redacted]"`);
+    expect(rotatedEntrySection).not.toContain('no field changes');
+    expect(unchangedEntrySection).toContain('no field changes');
+    expect(unchangedEntrySection).not.toContain(`${unchangedKey}:`);
+    expect(rendered).not.toContain(beforeRotation);
+    expect(rendered).not.toContain(afterRotation);
+    expect(rendered).not.toContain(stableValue);
+  });
 });
 
 describe('published Object Type identifier matching', () => {

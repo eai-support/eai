@@ -2,6 +2,7 @@
  * eai resources — CRUD operations on platform resources.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { Command } from 'commander';
 import type { Ora } from 'ora';
 import chalk from 'chalk';
@@ -94,14 +95,19 @@ function formatHistoryValue(value: unknown, maxLength = 60): string {
 
 /** Compute redacted field-level diffs or snapshot summaries for a history entry. */
 function formatHistoryEntryChanges(entry: ResourceHistoryEntry): string[] {
-  const prev = isRecord(entry.previous_data) ? out.redactSensitiveDeep(entry.previous_data) : null;
-  const next = isRecord(entry.new_data) ? out.redactSensitiveDeep(entry.new_data) : null;
+  const rawPrev = isRecord(entry.previous_data) ? entry.previous_data : null;
+  const rawNext = isRecord(entry.new_data) ? entry.new_data : null;
+  const prev = rawPrev ? out.redactSensitiveDeep(rawPrev) : null;
+  const next = rawNext ? out.redactSensitiveDeep(rawNext) : null;
 
-  if (prev && next) {
-    const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+  if (rawPrev && rawNext && prev && next) {
+    const keys = new Set([...Object.keys(rawPrev), ...Object.keys(rawNext)]);
     const diffs: string[] = [];
     for (const key of keys) {
-      if (JSON.stringify(prev[key]) !== JSON.stringify(next[key])) {
+      if (
+        Object.hasOwn(rawPrev, key) !== Object.hasOwn(rawNext, key)
+        || !isDeepStrictEqual(rawPrev[key], rawNext[key])
+      ) {
         diffs.push(`${key}: ${formatHistoryValue(prev[key])} -> ${formatHistoryValue(next[key])}`);
       }
     }
@@ -895,7 +901,7 @@ Examples:
         exitWithFailure = true;
       } else {
         const data: unknown = await res.json();
-        if (!isRecord(data)) {
+        if (!isRecord(data) || !Array.isArray(data.docs)) {
           throw new Error('Resource history returned an invalid response');
         }
         const history = data as unknown as ResourceHistoryResponse;
@@ -904,7 +910,7 @@ Examples:
           return;
         }
 
-        const docs = Array.isArray(history.docs) ? history.docs : [];
+        const docs = history.docs;
         const totalDocs = typeof history.totalDocs === 'number' ? history.totalDocs : docs.length;
         const currentPage = typeof history.page === 'number' ? history.page : page;
         const totalPages = typeof history.totalPages === 'number' ? history.totalPages : 1;

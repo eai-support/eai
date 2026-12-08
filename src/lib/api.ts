@@ -1084,6 +1084,32 @@ function normalizePublicApiV4Path(path: string): string {
   return normalized;
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function encodeSafeResourcePathSegment(
+  value: string,
+  label: string,
+  options?: { allowSlash?: boolean },
+): string {
+  if (!value || !value.trim() || value === '.' || value === '..' || value.includes('\\') || hasAsciiControlChar(value)) {
+    throw new Error(`Invalid resource ${label}: must be a safe non-empty path segment`);
+  }
+  if (options?.allowSlash) {
+    if (value.split('/').some((part) => part === '.' || part === '..')) {
+      throw new Error(`Invalid resource ${label}: path traversal segments are not allowed`);
+    }
+  } else if (value.includes('/')) {
+    throw new Error(`Invalid resource ${label}: must be a safe non-empty path segment`);
+  }
+  return encodeURIComponent(value);
+}
+
 /**
  * Extracts published validation locations or compatible FastAPI detail metadata
  * without returning rejected values or server-provided validation messages.
@@ -1543,13 +1569,15 @@ export class PlatformAPIClient {
       limit?: number;
     },
   ): Promise<Response> {
-    const normalizedObjectType = toObjectTypeSlug(objectType);
+    const tenantSegment = encodeSafeResourcePathSegment(this.tenantId, 'tenant ID');
+    const normalizedObjectType = encodeSafeResourcePathSegment(toObjectTypeSlug(objectType), 'object type');
+    const encodedId = encodeSafeResourcePathSegment(id, 'ID', { allowSlash: true });
     const params = new URLSearchParams();
     if (options?.page !== undefined) params.set('page', String(options.page));
     if (options?.limit !== undefined) params.set('limit', String(options.limit));
     const qs = params.toString();
     return this.publicRequest(
-      `${PUBLIC_DATA_RESOURCES_PATH}/${this.tenantId}/${normalizedObjectType}/${encodeURIComponent(id)}/history${qs ? `?${qs}` : ''}`,
+      `${PUBLIC_DATA_RESOURCES_PATH}/${tenantSegment}/${normalizedObjectType}/${encodedId}/history${qs ? `?${qs}` : ''}`,
       'GET',
     );
   }

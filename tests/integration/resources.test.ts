@@ -466,4 +466,20 @@ describe('resource type diagnostics', () => {
       }),
     );
   });
+
+  test.each([
+    ['../other', 'res-1'],
+    ['..', 'res-1'],
+    ['Project', '..'],
+    ['Project', '.'],
+    ['Project', '../other'],
+    ['Project', ''],
+  ])('[3832-resources-history-command:AC-1] rejects unsafe resource history path segments (%s, %s) before HTTP', async (objectType, id) => {
+    const fetchMock = vi.fn(async () => new Response('{"docs":[]}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new PlatformAPIClient('https://test-api.example.com', 'tenant-1');
+    await expect(client.getResourceHistory(objectType, id)).rejects.toThrow(/Invalid resource/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
