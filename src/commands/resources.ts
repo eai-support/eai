@@ -51,6 +51,71 @@ interface StorageCapabilities {
   search?: StorageSearchCapabilities;
 }
 
+interface ResourceHistoryEntry {
+  readonly id: string;
+  readonly action: string;
+  readonly previous_data?: Record<string, unknown> | null;
+  readonly new_data?: Record<string, unknown> | null;
+  readonly changed_by?: string | null;
+  readonly changed_at: string;
+}
+
+interface ResourceHistoryResponse {
+  readonly resource_id?: string;
+  readonly docs: ResourceHistoryEntry[];
+  readonly totalDocs?: number;
+  readonly page?: number;
+  readonly limit?: number;
+  readonly totalPages?: number;
+  readonly hasNextPage?: boolean;
+  readonly hasPrevPage?: boolean;
+}
+
+/** Parse a strictly positive integer CLI flag with an optional upper bound. */
+function parsePositiveIntOption(value: unknown, flag: string, max?: number): number {
+  const raw = String(value).trim();
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || (max !== undefined && parsed > max)) {
+    throw new Error(max !== undefined
+      ? `${flag} must be an integer between 1 and ${max}`
+      : `${flag} must be a positive integer`);
+  }
+  return parsed;
+}
+
+/** Serialize and truncate a field value for human-readable history diff output. */
+function formatHistoryValue(value: unknown, maxLength = 60): string {
+  const serialized = JSON.stringify(value) ?? String(value);
+  return serialized.length > maxLength ? `${serialized.slice(0, maxLength - 3)}...` : serialized;
+}
+
+/** Compute redacted field-level diffs or snapshot summaries for a history entry. */
+function formatHistoryEntryChanges(entry: ResourceHistoryEntry): string[] {
+  const prev = isRecord(entry.previous_data) ? out.redactSensitiveDeep(entry.previous_data) : null;
+  const next = isRecord(entry.new_data) ? out.redactSensitiveDeep(entry.new_data) : null;
+
+  if (prev && next) {
+    const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+    const diffs: string[] = [];
+    for (const key of keys) {
+      if (JSON.stringify(prev[key]) !== JSON.stringify(next[key])) {
+        diffs.push(`${key}: ${formatHistoryValue(prev[key])} -> ${formatHistoryValue(next[key])}`);
+      }
+    }
+    return diffs.length > 0 ? diffs : ['no field changes'];
+  }
+  if (next) {
+    return [`new_data: ${formatHistoryValue(next, 120)}`];
+  }
+  if (prev) {
+    return [`previous_data: ${formatHistoryValue(prev, 120)}`];
+  }
+  return [];
+}
+
 export function buildCreateResourceOutput(
   type: string,
   submittedData: Record<string, unknown>,
@@ -776,6 +841,110 @@ resourcesCommand
       }
     } catch (err) {
       out.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  });
+
+// ─── eai resources history <type> <id> ────────────────────────────────────
+
+resourcesCommand
+  .command('history <type> <id>')
+  .description('Get audit history for a single resource')
+  .option('--tenant-id <id>', 'Run the read-only query against a specific workspace')
+  .option('--page <n>', 'Page number', '1')
+  .option('--limit <n>', 'Items per page (1-100)', '25')
+  .option('--format <format>', 'Output format (text|json)', 'text')
+  .option('--json', 'Output raw JSON (deprecated, use --format json)', false)
+  .addHelpText('after', `
+Examples:
+  $ eai resources history Project 00000000-0000-4000-8000-000000000001
+  $ eai resources history Project 00000000-0000-4000-8000-000000000001 --limit 10 --page 2
+  $ eai resources history Project 00000000-0000-4000-8000-000000000001 --tenant-id 00000000-0000-4000-8000-000000000000 --format json
+  `)
+  .action(async (type: string, id: string, options: {
+    tenantId?: string;
+    page?: string;
+    limit?: string;
+    format?: string;
+    json?: boolean;
+  }) => {
+    const format = normalizeFormat(options);
+    let page: number;
+    let limit: number;
+    try {
+      page = parsePositiveIntOption(options.page, '--page');
+      limit = parsePositiveIntOption(options.limit, '--limit', 100);
+    } catch (err) {
+      const details = err instanceof Error ? err.message : String(err);
+      if (format === 'json') {
+        out.json(formatErrorJSON(ErrorCode.E305, { details }));
+      } else {
+        out.error(details);
+      }
+      process.exit(1);
+      return;
+    }
+
+    const ctx = await resolveCommandContext({ tenantId: options.tenantId, interactive: !options.tenantId });
+    const spinner = makeSpinner(format, `Fetching history for ${type} ${id}...`);
+    let exitWithFailure = false;
+    try {
+      const res = await ctx.client.getResourceHistory(type, id, { page, limit });
+      if (!res.ok) {
+        await failResourceResponse(res, format, spinner, 'resources.history');
+        exitWithFailure = true;
+      } else {
+        const data: unknown = await res.json();
+        if (!isRecord(data)) {
+          throw new Error('Resource history returned an invalid response');
+        }
+        const history = data as unknown as ResourceHistoryResponse;
+        if (format === 'json') {
+          out.json(history);
+          return;
+        }
+
+        const docs = Array.isArray(history.docs) ? history.docs : [];
+        const totalDocs = typeof history.totalDocs === 'number' ? history.totalDocs : docs.length;
+        const currentPage = typeof history.page === 'number' ? history.page : page;
+        const totalPages = typeof history.totalPages === 'number' ? history.totalPages : 1;
+
+        succeedCommand(
+          spinner,
+          `${totalDocs} history entr${totalDocs === 1 ? 'y' : 'ies'} for ${type} ${id} — page ${currentPage}/${totalPages}`,
+        );
+
+        if (docs.length === 0) {
+          out.info('No history entries found.');
+          return;
+        }
+
+        for (const rawEntry of docs) {
+          if (!isRecord(rawEntry)) continue;
+          const entry = rawEntry as unknown as ResourceHistoryEntry;
+          const changedAt = typeof entry.changed_at === 'string' && entry.changed_at ? entry.changed_at : 'unknown-time';
+          const action = typeof entry.action === 'string' && entry.action ? entry.action : 'change';
+          const entryId = typeof entry.id === 'string' && entry.id ? ` ${chalk.dim(entry.id)}` : '';
+          const actor = typeof entry.changed_by === 'string' && entry.changed_by ? chalk.dim(` by ${entry.changed_by}`) : '';
+          out.info(`${chalk.cyan(changedAt)} ${chalk.bold(action)}${entryId}${actor}`);
+          for (const change of formatHistoryEntryChanges(entry)) {
+            out.dim(`  ${change}`);
+          }
+        }
+        if (history.hasNextPage) {
+          out.dim(`More entries available — run with --page ${currentPage + 1}`);
+        }
+      }
+    } catch (err) {
+      const message = redactSupportText(err instanceof Error ? err.message : String(err));
+      if (format === 'json') {
+        out.json(formatErrorJSON(ErrorCode.E203, { details: message }));
+      } else {
+        failCommand(spinner, message);
+      }
+      exitWithFailure = true;
+    }
+    if (exitWithFailure) {
       process.exit(1);
     }
   });

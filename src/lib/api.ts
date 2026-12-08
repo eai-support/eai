@@ -1534,6 +1534,26 @@ export class PlatformAPIClient {
     );
   }
 
+  /** Fetch paginated audit history for a single resource from PublicAPI v4. */
+  async getResourceHistory(
+    objectType: string,
+    id: string,
+    options?: {
+      page?: number;
+      limit?: number;
+    },
+  ): Promise<Response> {
+    const normalizedObjectType = toObjectTypeSlug(objectType);
+    const params = new URLSearchParams();
+    if (options?.page !== undefined) params.set('page', String(options.page));
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    const qs = params.toString();
+    return this.publicRequest(
+      `${PUBLIC_DATA_RESOURCES_PATH}/${this.tenantId}/${normalizedObjectType}/${encodeURIComponent(id)}/history${qs ? `?${qs}` : ''}`,
+      'GET',
+    );
+  }
+
   async createResource(objectType: string, data: Record<string, unknown>): Promise<Response> {
     const normalizedObjectType = toObjectTypeSlug(objectType);
     return this.fetchPublic(`${this.baseUrl}${PUBLIC_DATA_RESOURCES_PATH}/${this.tenantId}/${normalizedObjectType}`, {

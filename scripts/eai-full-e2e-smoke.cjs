@@ -59,6 +59,7 @@ const TRACEABILITY_BASE = [
   ['eai resources batch-delete', 'delete', 'live-optional', 'Runs when EAI_E2E_SYNC_SCHEMA_APPLY=1 during cleanup.'],
   ['eai resources aggregate', 'read', 'live-optional', 'Runs when EAI_E2E_SYNC_SCHEMA_APPLY=1 after ResourceAPI CRUD.'],
   ['eai resources get', 'read', 'live-optional', 'Runs when EAI_E2E_SYNC_SCHEMA_APPLY=1 against smoke-created resources.'],
+  ['eai resources history', 'read', 'covered-by-cli', 'Owning command tests verify paginated history reads, text/JSON formatting, empty history and error envelopes; live history reads require an existing ResourceAPI row fixture.'],
   ['eai resources create', 'create', 'live-optional', 'Runs when EAI_E2E_SYNC_SCHEMA_APPLY=1 because it depends on run-specific storage schema.'],
   ['eai resources update', 'update', 'live-optional', 'Runs when EAI_E2E_SYNC_SCHEMA_APPLY=1 against smoke-created resources.'],
   ['eai resources action', 'update', 'covered-by-cli', 'Owning command tests verify encoded action transport, object parameters and role/status errors; live action execution requires an approved run-owned action fixture and verified cleanup.'],
@@ -268,6 +269,9 @@ const SMOKE_CALLS = {
   ],
   'eai resources get': [
     'eai resources get <object-type> <resource-id> --tenant-id <workspace-id> --format json',
+  ],
+  'eai resources history': [
+    'eai resources history <object-type> <resource-id> --tenant-id <workspace-id> --page 1 --limit 25 --format json',
   ],
   'eai resources create': [
     'eai resources create <object-type> --tenant-id <workspace-id> --data {"title":"smoke"} --format json',

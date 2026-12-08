@@ -433,4 +433,37 @@ describe('resource type diagnostics', () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  test('[3832-resources-history-command:AC-1] builds resource history URLs with slug normalization, encoded IDs, and pagination params', async () => {
+    const fetchMock = vi.fn(async () => new Response('{"docs":[]}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new PlatformAPIClient('https://test-api.example.com', 'tenant-1');
+    await client.getResourceHistory('ConversationMessage', 'msg/42');
+    await client.getResourceHistory('Project', '00000000-0000-4000-8000-000000000001', {
+      page: 2,
+      limit: 10,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://test-api.example.com/v4/data/resources/tenant-1/conversation-message/msg%2F42/history',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({
+          'X-Tenant-Id': 'tenant-1',
+        }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://test-api.example.com/v4/data/resources/tenant-1/project/00000000-0000-4000-8000-000000000001/history?page=2&limit=10',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({
+          'X-Tenant-Id': 'tenant-1',
+        }),
+      }),
+    );
+  });
 });
