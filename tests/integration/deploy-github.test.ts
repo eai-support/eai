@@ -381,7 +381,7 @@ describe('eai deploy github connect & 403 GITHUB_CONNECTION_NOT_AUTHORIZED flow'
       const identity = tenantIdentityResponse(url);
       if (identity) return identity;
       if (method === 'GET' && url.startsWith(`${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`)) {
-        return jsonResponse({ message: 'Not Found' }, 404);
+        return jsonResponse({ docs: [], hasNextPage: false });
       }
       if (method === 'POST' && url === `${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`) {
         return jsonResponse({ id: 'conn-text-1', version: 1, data: JSON.parse(String(init?.body)).data }, 201);
@@ -511,5 +511,266 @@ describe('eai deploy github connect & 403 GITHUB_CONNECTION_NOT_AUTHORIZED flow'
     expect(result.error.nextAction).toContain('Admin Portal deployment settings');
     expect(result.error.nextAction).not.toContain('eai whoami');
     expect(result.error.nextAction).not.toContain('Select an account');
+  });
+
+  test.each([
+    { label: 'live run', dryRun: false },
+    { label: 'dry-run', dryRun: true },
+  ])(
+    '3812-github-connection-cli-flow:AC-2 fails closed on GET 404 during $label without swallowing as empty list',
+    async ({ dryRun }) => {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const method = init?.method ?? 'GET';
+          calls.push(`${method} ${url}`);
+          const identity = tenantIdentityResponse(url);
+          if (identity) return identity;
+          if (method === 'GET' && url.startsWith(`${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`)) {
+            return jsonResponse({ message: 'Object type github-connection is not provisioned' }, 404);
+          }
+          return jsonResponse({ message: `Unhandled ${method} ${url}` }, 500);
+        }),
+      );
+
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await deployCommand.parseAsync(
+        [
+          'github',
+          'connect',
+          '--installation-id',
+          '123456',
+          '--repo',
+          'acme-corp/planning-portal',
+          ...(dryRun ? ['--dry-run'] : []),
+          '--format',
+          'json',
+        ],
+        { from: 'user' },
+      );
+
+      expect(process.exitCode).toBe(1);
+      expect(calls.some((call) => call.startsWith('POST ') || call.startsWith('PUT '))).toBe(false);
+      const result = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join('')) as {
+        ok: boolean;
+        error: { code: string; message: string; nextAction: string };
+      };
+      expect(result.ok).toBe(false);
+      expect(result.error.code).toBe('GITHUB_CONNECTION_LIST_FAILED');
+      expect(result.error.nextAction).toContain('github-connection');
+      expect(result.error.nextAction).toContain('provisioned');
+    },
+  );
+
+  test('3812-github-connection-cli-flow:AC-2 preserves Portal OAuth metadata on same-installation repair and blocks conflicting installationId without PUT', async () => {
+    let putBody: Record<string, unknown> | undefined;
+    const calls: string[] = [];
+    let currentRecords = [
+      {
+        id: 'conn-portal-1',
+        version: 2,
+        data: {
+          tenantId: TENANT_ID,
+          installationId: '123456',
+          accountLogin: 'acme-corp',
+          status: 'connected',
+          connectedBy: 'portal-admin-oid',
+          connectedAt: '2026-12-01T00:00:00.000Z',
+          customPortalFlag: true,
+          metadata: {
+            source: 'github-user-oauth',
+            proofKind: 'github-user-oauth-v1',
+            verifiedGithubUserId: 9001,
+            verifiedAccountId: 9001,
+          },
+        },
+      },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+        const identity = tenantIdentityResponse(url);
+        if (identity) return identity;
+        if (method === 'GET' && url.startsWith(`${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`)) {
+          return jsonResponse({ docs: currentRecords, hasNextPage: false });
+        }
+        if (method === 'PUT' && url === `${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection/conn-portal-1`) {
+          putBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return jsonResponse({ id: 'conn-portal-1', version: 3, data: putBody.data });
+        }
+        return jsonResponse({ message: `Unhandled ${method} ${url}` }, 500);
+      }),
+    );
+
+    // Same installationId missing targetCompanyTenantId repairs in-place while preserving OAuth proof and connectedBy.
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await deployCommand.parseAsync(
+      [
+        'github',
+        'connect',
+        '--installation-id',
+        '123456',
+        '--repo',
+        'acme-corp/planning-portal',
+        '--format',
+        'json',
+      ],
+      { from: 'user' },
+    );
+
+    expect(process.exitCode).toBe(0);
+    expect(putBody).toMatchObject({
+      version: 2,
+      data: {
+        tenantId: TENANT_ID,
+        targetCompanyTenantId: TENANT_ID,
+        installationId: '123456',
+        accountLogin: 'acme-corp',
+        status: 'connected',
+        connectedBy: 'portal-admin-oid',
+        customPortalFlag: true,
+        metadata: {
+          source: 'github-user-oauth',
+          proofKind: 'github-user-oauth-v1',
+          verifiedGithubUserId: 9001,
+          verifiedAccountId: 9001,
+        },
+      },
+    });
+
+    // Different installationId against active Portal OAuth record fails closed with zero PUT/POST writes.
+    calls.length = 0;
+    output.mockClear();
+    process.exitCode = 0;
+    currentRecords = [
+      {
+        ...currentRecords[0],
+        data: { ...currentRecords[0].data, targetCompanyTenantId: TENANT_ID } as typeof currentRecords[0]['data'],
+      },
+    ];
+    await deployCommand.parseAsync(
+      [
+        'github',
+        'connect',
+        '--installation-id',
+        '999999',
+        '--repo',
+        'acme-corp/planning-portal',
+        '--format',
+        'json',
+      ],
+      { from: 'user' },
+    );
+
+    expect(process.exitCode).toBe(1);
+    expect(calls.some((call) => call.startsWith('PUT ') || call.startsWith('POST '))).toBe(false);
+    const conflictResult = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join('')) as {
+      ok: boolean;
+      error: { code: string; nextAction: string };
+    };
+    expect(conflictResult.ok).toBe(false);
+    expect(conflictResult.error.code).toBe('GITHUB_PORTAL_CONNECTION_CONFLICT');
+    expect(conflictResult.error.nextAction).toContain('Admin Portal');
+  });
+
+  test('3812-github-connection-cli-flow:AC-2 emits structured JSON on auth failure and sanitizes leaked tokens in API errors', async () => {
+    // 1. Auth failure under --format json uses resolveCommandContext onError instead of process.exit text output.
+    await clearTokens();
+    delete process.env.EAI_ACCESS_TOKEN;
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await deployCommand.parseAsync(
+      [
+        'github',
+        'connect',
+        '--installation-id',
+        '123456',
+        '--repo',
+        'acme-corp/planning-portal',
+        '--tenant-id',
+        TENANT_ID,
+        '--format',
+        'json',
+      ],
+      { from: 'user' },
+    );
+    expect(process.exitCode).toBe(1);
+    const authResult = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join('')) as {
+      ok: boolean;
+      error: { code: string; message: string; nextAction: string };
+    };
+    expect(authResult.ok).toBe(false);
+    expect(authResult.error.code).toBe('E101');
+    expect(authResult.error.nextAction).toContain('eai login');
+
+    // 2. Restore tokens and verify upstream API error redacts bare GitHub tokens, strips escapes, and bounds length.
+    process.exitCode = 0;
+    output.mockClear();
+    process.env.EAI_ACCESS_TOKEN = '<fixture-access-token>';
+    await storeTokens({
+      accessToken: '<fixture-access-token>',
+      refreshToken: '<fixture-refresh-token>',
+      expiresAt: Date.now() + 3_600_000,
+      tenantId: DEFAULT_PROD_AUTH_TENANT_ID,
+      tenantName: DEFAULT_PROD_AUTH_TENANT_NAME,
+      clientId: DEFAULT_PROD_AUTH_CLIENT_ID,
+      oid: 'test-user-oid',
+      upn: 'admin@example.com',
+      activeTenantId: TENANT_ID,
+      activeTenantName: 'Builder Workspace',
+      activeTenantSlug: 'builder-workspace',
+      publicApiUrl: API_BASE,
+      membershipsCachedAt: Date.now(),
+    });
+    const classicToken = `${'ghp'}_${'fixtureSecret1234567890'}`;
+    const fineGrainedToken = `${'github_pat'}_${'fixture11SECRET_token'}`;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        const identity = tenantIdentityResponse(url);
+        if (identity) return identity;
+        if (method === 'GET' && url.startsWith(`${API_BASE}/v4/data/resources/${TENANT_ID}/github-connection`)) {
+          return jsonResponse(
+            {
+              message: `\u001b[31mDenied\u001b[0m ${classicToken} ${fineGrainedToken} ${'z'.repeat(400)}`,
+            },
+            500,
+          );
+        }
+        return jsonResponse({ message: `Unhandled ${method} ${url}` }, 500);
+      }),
+    );
+
+    await deployCommand.parseAsync(
+      [
+        'github',
+        'connect',
+        '--installation-id',
+        '123456',
+        '--repo',
+        'acme-corp/planning-portal',
+        '--format',
+        'json',
+      ],
+      { from: 'user' },
+    );
+    expect(process.exitCode).toBe(1);
+    const apiErr = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join('')) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    expect(apiErr.ok).toBe(false);
+    expect(apiErr.error.code).toBe('GITHUB_CONNECTION_LIST_FAILED');
+    expect(apiErr.error.message.length).toBeLessThanOrEqual(300);
+    expect(apiErr.error.message).not.toContain('fixtureSecret1234567890');
+    expect(apiErr.error.message).not.toContain('fixture11SECRET_token');
+    expect(apiErr.error.message).not.toContain('\u001b');
+    expect(apiErr.error.message).toContain('[redacted-key]');
   });
 });

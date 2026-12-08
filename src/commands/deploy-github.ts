@@ -1,4 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
+import type { PlatformAPIClient } from "../lib/api.js";
 import {
   makeSpinner,
   normalizeFormat,
@@ -10,7 +12,9 @@ import {
   requireManagedPublicApiUrl,
 } from "../lib/eai-managed-deploy.js";
 import { requireManagedScopeIdentifier } from "../lib/eai-managed-identifiers.js";
+import { errorCatalog } from "../lib/error-codes.js";
 import * as out from "../lib/output.js";
+import { redactSupportText } from "../lib/support-redaction.js";
 import {
   apiMessage,
   fail,
@@ -24,6 +28,8 @@ const GITHUB_REPOSITORY_PART_PATTERN =
   /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
 const MAX_LIST_PAGES = 5;
 const LIST_PAGE_LIMIT = 100;
+const MAX_UPSTREAM_MESSAGE_LENGTH = 300;
+const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
 
 export type GitHubAccountType = "Organization" | "User";
 export type GitHubRepositorySelection = "all" | "selected";
@@ -63,20 +69,33 @@ export interface GitHubConnectionResourceData extends Record<string, unknown> {
   readonly installationId: string;
   readonly accountLogin: string;
   readonly status: "connected";
-  readonly connectedAt: string;
+  readonly connectedAt?: string;
   readonly connectedBy?: string;
   readonly accountType?: GitHubAccountType;
   readonly repositorySelection?: GitHubRepositorySelection;
-  readonly metadata: {
-    readonly source: "eai-cli";
-    readonly repository: string;
-  };
+  readonly metadata?: Record<string, unknown>;
 }
 
 export interface GitHubConnectionPlan {
   readonly mode: "create" | "update" | "unchanged";
   readonly existing?: ExistingGitHubConnectionRecord;
   readonly data: GitHubConnectionResourceData;
+}
+
+/** Redact credentials, strip VT/control characters, and bound untrusted API text. */
+export function sanitizeUpstreamMessage(
+  value: string,
+  fallback = "Request failed.",
+): string {
+  const clean = (input: string): string => {
+    const plain = stripVTControlCharacters(input)
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(CONTROL_CHARACTERS, "");
+    const redacted = redactSupportText(plain).replace(/\s+/g, " ").trim();
+    if (redacted.length <= MAX_UPSTREAM_MESSAGE_LENGTH) return redacted;
+    return `${redacted.slice(0, MAX_UPSTREAM_MESSAGE_LENGTH - 3)}...`;
+  };
+  return clean(value) || clean(fallback);
 }
 
 function normalizeAccountType(
@@ -151,7 +170,11 @@ export function validateGitHubConnectInput(
   };
 }
 
-function extractRecords(payload: Record<string, unknown>): ExistingGitHubConnectionRecord[] {
+/** Extract and validate `github-connection` list records, failing closed on malformed 200 payloads. */
+export function extractGitHubConnectionRecords(
+  payload: Record<string, unknown>,
+  tenantId: string,
+): ExistingGitHubConnectionRecord[] {
   const rawList = Array.isArray(payload.docs)
     ? payload.docs
     : Array.isArray(payload.items)
@@ -160,10 +183,30 @@ function extractRecords(payload: Record<string, unknown>): ExistingGitHubConnect
         ? payload.results
         : Array.isArray(payload.value)
           ? payload.value
-          : [];
+          : null;
+  if (rawList === null) {
+    fail(
+      "GITHUB_CONNECTION_LIST_FAILED",
+      "PublicAPI returned a malformed GitHub connection list response.",
+      connectionApiNextAction(502, tenantId),
+    );
+  }
   const records: ExistingGitHubConnectionRecord[] = [];
   for (const item of rawList) {
-    if (!isRecord(item)) continue;
+    if (!isRecord(item)) {
+      fail(
+        "GITHUB_CONNECTION_LIST_FAILED",
+        "PublicAPI returned a malformed GitHub connection record.",
+        connectionApiNextAction(502, tenantId),
+      );
+    }
+    if (item.data !== undefined && !isRecord(item.data)) {
+      fail(
+        "GITHUB_CONNECTION_LIST_FAILED",
+        "PublicAPI returned a malformed GitHub connection record payload.",
+        connectionApiNextAction(502, tenantId),
+      );
+    }
     const data = isRecord(item.data) ? item.data : item;
     const id =
       typeof item.id === "string" && item.id.trim() ? item.id.trim() : undefined;
@@ -176,6 +219,40 @@ function extractRecords(payload: Record<string, unknown>): ExistingGitHubConnect
     records.push({ id, version, data });
   }
   return records;
+}
+
+/** Read all tenant `github-connection` records, failing closed on 4xx/5xx, malformed lists, or pagination truncation. */
+export async function listTenantGitHubConnections(
+  client: Pick<PlatformAPIClient, "listResources">,
+  tenantId: string,
+): Promise<ExistingGitHubConnectionRecord[]> {
+  const existingRecords: ExistingGitHubConnectionRecord[] = [];
+  for (let page = 1; page <= MAX_LIST_PAGES; page += 1) {
+    const listResponse = await client.listResources(
+      GITHUB_CONNECTION_OBJECT_TYPE,
+      { page, limit: LIST_PAGE_LIMIT, sort: "-connectedAt" },
+    );
+    const listPayload = await responsePayload(listResponse);
+    if (!listResponse.ok) {
+      const fallback = `${listResponse.status} ${listResponse.statusText}`;
+      fail(
+        "GITHUB_CONNECTION_LIST_FAILED",
+        sanitizeUpstreamMessage(apiMessage(listPayload, fallback), fallback),
+        connectionApiNextAction(listResponse.status, tenantId),
+      );
+    }
+    existingRecords.push(
+      ...extractGitHubConnectionRecords(listPayload, tenantId),
+    );
+    if (listPayload.hasNextPage !== true) {
+      return existingRecords;
+    }
+  }
+  fail(
+    "GITHUB_CONNECTION_LIST_FAILED",
+    `Tenant ${tenantId} returned more than ${MAX_LIST_PAGES * LIST_PAGE_LIMIT} GitHub connection records; refusing to truncate and risk duplicate connections.`,
+    "Clean up stale `github-connection` records in Admin Portal or PublicAPI, then retry.",
+  );
 }
 
 function exactStringMatch(
@@ -205,10 +282,220 @@ function belongsToTenant(
   data: Record<string, unknown>,
   tenantId: string,
 ): boolean {
-  if (typeof data.targetCompanyTenantId === "string" && data.targetCompanyTenantId) {
-    return data.targetCompanyTenantId === tenantId;
+  const targetTenant =
+    typeof data.targetCompanyTenantId === "string"
+      ? data.targetCompanyTenantId.trim()
+      : "";
+  const recordTenant =
+    typeof data.tenantId === "string" ? data.tenantId.trim() : "";
+  if (targetTenant && targetTenant !== tenantId) return false;
+  if (recordTenant && recordTenant !== tenantId) return false;
+  return true;
+}
+
+function connectedAtTimestamp(data: Record<string, unknown>): number {
+  if (typeof data.connectedAt !== "string" || !data.connectedAt.trim()) {
+    return Number.NEGATIVE_INFINITY;
   }
-  return data.tenantId === tenantId;
+  const parsed = Date.parse(data.connectedAt);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
+function sortRecordsNewestFirst(
+  records: readonly ExistingGitHubConnectionRecord[],
+): ExistingGitHubConnectionRecord[] {
+  return [...records].sort(
+    (left, right) =>
+      connectedAtTimestamp(right.data) - connectedAtTimestamp(left.data),
+  );
+}
+
+function isPortalOAuthRecord(data: Record<string, unknown>): boolean {
+  if (!isRecord(data.metadata)) return false;
+  return (
+    data.metadata.proofKind === "github-user-oauth-v1" ||
+    data.metadata.source === "github-user-oauth"
+  );
+}
+
+function isCliOwnedRecord(data: Record<string, unknown>): boolean {
+  return isRecord(data.metadata) && data.metadata.source === "eai-cli";
+}
+
+function matchesInstallationId(
+  data: Record<string, unknown>,
+  installationId: string,
+): boolean {
+  if (typeof data.installationId === "string") {
+    return data.installationId.trim() === installationId;
+  }
+  if (
+    typeof data.installationId === "number" &&
+    Number.isSafeInteger(data.installationId)
+  ) {
+    return String(data.installationId) === installationId;
+  }
+  return false;
+}
+
+function validAccountLogin(data: Record<string, unknown>): string | undefined {
+  if (typeof data.accountLogin !== "string") return undefined;
+  const trimmed = data.accountLogin.trim();
+  if (!trimmed || !GITHUB_REPOSITORY_PART_PATTERN.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function isActiveConnectionStatus(data: Record<string, unknown>): boolean {
+  return exactStringMatch(data.status, "connected", true);
+}
+
+function isExplicitlyDisconnected(data: Record<string, unknown>): boolean {
+  return (
+    typeof data.status === "string" &&
+    data.status.trim().length > 0 &&
+    data.status.trim().toLowerCase() !== "connected"
+  );
+}
+
+function isExactConnectedMatch(
+  data: Record<string, unknown>,
+  params: {
+    readonly tenantId: string;
+    readonly installationId: string;
+    readonly repoOwner: string;
+    readonly accountType?: GitHubAccountType;
+    readonly repositorySelection?: GitHubRepositorySelection;
+  },
+): boolean {
+  // PublicAPI requires exact lowercase status="connected", targetCompanyTenantId, string installationId, and accountLogin.
+  if (
+    data.status !== "connected" ||
+    !exactStringMatch(data.tenantId, params.tenantId) ||
+    !exactStringMatch(data.targetCompanyTenantId, params.tenantId) ||
+    !exactStringMatch(data.installationId, params.installationId) ||
+    !exactStringMatch(data.accountLogin, params.repoOwner, true)
+  ) {
+    return false;
+  }
+  if (
+    params.accountType !== undefined &&
+    data.accountType !== params.accountType
+  ) {
+    return false;
+  }
+  if (
+    params.repositorySelection !== undefined &&
+    data.repositorySelection !== params.repositorySelection
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function cloneStoredRecordData(
+  data: Record<string, unknown>,
+): GitHubConnectionResourceData {
+  return {
+    ...data,
+    ...(isRecord(data.metadata) ? { metadata: { ...data.metadata } } : {}),
+  } as GitHubConnectionResourceData;
+}
+
+function requireUpdatableRecord(
+  record: ExistingGitHubConnectionRecord,
+  tenantId: string,
+): asserts record is ExistingGitHubConnectionRecord & {
+  readonly id: string;
+  readonly version: number;
+} {
+  const hasId = typeof record.id === "string" && record.id.trim().length > 0;
+  const hasVersion =
+    typeof record.version === "number" &&
+    Number.isInteger(record.version) &&
+    record.version >= 0;
+  if (!hasId || !hasVersion) {
+    fail(
+      "GITHUB_CONNECTION_RECORD_UNUPDATABLE",
+      `Existing GitHub connection record for tenant ${tenantId} is missing a valid resource ID or integer version and cannot be updated in place.`,
+      "Inspect the tenant `github-connection` records in Admin Portal or PublicAPI and repair or remove the malformed record before retrying.",
+    );
+  }
+}
+
+function buildMergedSameInstallationPayload(
+  existingData: Record<string, unknown>,
+  params: {
+    readonly tenantId: string;
+    readonly installationId: string;
+    readonly repoOwner: string;
+    readonly repoSlug: string;
+    readonly connectedBy?: string;
+    readonly accountType?: GitHubAccountType;
+    readonly repositorySelection?: GitHubRepositorySelection;
+    readonly connectedAt?: string;
+  },
+  options: { readonly portalOAuth: boolean; readonly preserveAccountLogin: boolean },
+): GitHubConnectionResourceData {
+  const existingConnectedBy =
+    typeof existingData.connectedBy === "string" &&
+    existingData.connectedBy.trim()
+      ? existingData.connectedBy
+      : undefined;
+  const connectedBy = existingConnectedBy ?? params.connectedBy;
+  const accountType =
+    params.accountType ?? optionalAccountType(existingData.accountType);
+  const repositorySelection =
+    params.repositorySelection ??
+    optionalRepositorySelection(existingData.repositorySelection);
+  const accountLogin =
+    options.preserveAccountLogin &&
+    typeof existingData.accountLogin === "string" &&
+    existingData.accountLogin.trim()
+      ? existingData.accountLogin
+      : params.repoOwner;
+  const existingConnectedAt =
+    typeof existingData.connectedAt === "string" &&
+    existingData.connectedAt.trim()
+      ? existingData.connectedAt
+      : undefined;
+  const connectedAt =
+    options.portalOAuth && isActiveConnectionStatus(existingData) && existingConnectedAt
+      ? existingConnectedAt
+      : (params.connectedAt ?? new Date().toISOString());
+  const existingMetadata = isRecord(existingData.metadata)
+    ? { ...existingData.metadata }
+    : {};
+  const metadata: Record<string, unknown> = options.portalOAuth
+    ? {
+        ...existingMetadata,
+        ...(existingMetadata.repository === undefined
+          ? { repository: params.repoSlug }
+          : {}),
+      }
+    : {
+        ...existingMetadata,
+        source:
+          typeof existingMetadata.source === "string" &&
+          existingMetadata.source.trim()
+            ? existingMetadata.source
+            : "eai-cli",
+        repository: params.repoSlug,
+      };
+  return {
+    ...existingData,
+    tenantId: params.tenantId,
+    targetCompanyTenantId: params.tenantId,
+    installationId: params.installationId,
+    accountLogin,
+    status: "connected",
+    connectedAt,
+    ...(connectedBy ? { connectedBy } : {}),
+    ...(accountType ? { accountType } : {}),
+    ...(repositorySelection ? { repositorySelection } : {}),
+    metadata,
+  };
 }
 
 /** Build the exact `github-connection` resource data payload accepted by PublicAPI. */
@@ -253,109 +540,190 @@ export function planGitHubConnectionUpsert(params: {
   readonly repositorySelection?: GitHubRepositorySelection;
   readonly connectedAt?: string;
 }): GitHubConnectionPlan {
-  const tenantRecords = params.records.filter((record) =>
-    belongsToTenant(record.data, params.tenantId),
+  const tenantRecords = sortRecordsNewestFirst(
+    params.records.filter((record) =>
+      belongsToTenant(record.data, params.tenantId),
+    ),
   );
 
-  // PublicAPI requires exact string status="connected", targetCompanyTenantId, installationId, and accountLogin.
-  const exactConnected = tenantRecords.find((record) => {
-    const { data } = record;
-    if (
-      !exactStringMatch(data.status, "connected", true) ||
-      !exactStringMatch(data.tenantId, params.tenantId) ||
-      !exactStringMatch(data.targetCompanyTenantId, params.tenantId) ||
-      !exactStringMatch(data.installationId, params.installationId) ||
-      !exactStringMatch(data.accountLogin, params.repoOwner, true)
-    ) {
-      return false;
-    }
-    if (
-      params.accountType !== undefined &&
-      data.accountType !== params.accountType
-    ) {
-      return false;
-    }
-    if (
-      params.repositorySelection !== undefined &&
-      data.repositorySelection !== params.repositorySelection
-    ) {
-      return false;
-    }
-    return true;
+  // Never silently rewrite an active connection binding this installationId to a different account.
+  const crossAccountConflict = tenantRecords.find((record) => {
+    if (!matchesInstallationId(record.data, params.installationId)) return false;
+    if (!isActiveConnectionStatus(record.data)) return false;
+    const existingLogin = validAccountLogin(record.data);
+    return (
+      existingLogin !== undefined &&
+      existingLogin.toLowerCase() !== params.repoOwner.toLowerCase()
+    );
   });
-
-  if (exactConnected) {
-    return {
-      mode: "unchanged",
-      existing: exactConnected,
-      data: buildGitHubConnectionPayload({
-        tenantId: params.tenantId,
-        installationId: params.installationId,
-        repoOwner:
-          typeof exactConnected.data.accountLogin === "string"
-            ? exactConnected.data.accountLogin
-            : params.repoOwner,
-        repoSlug: params.repoSlug,
-        connectedBy:
-          typeof exactConnected.data.connectedBy === "string" &&
-          exactConnected.data.connectedBy
-            ? exactConnected.data.connectedBy
-            : params.connectedBy,
-        accountType:
-          params.accountType ??
-          optionalAccountType(exactConnected.data.accountType),
-        repositorySelection:
-          params.repositorySelection ??
-          optionalRepositorySelection(exactConnected.data.repositorySelection),
-        connectedAt:
-          typeof exactConnected.data.connectedAt === "string" &&
-          exactConnected.data.connectedAt
-            ? exactConnected.data.connectedAt
-            : params.connectedAt,
-      }),
-    };
+  if (crossAccountConflict) {
+    const existingLogin = sanitizeUpstreamMessage(
+      validAccountLogin(crossAccountConflict.data) ?? "unknown",
+      "unknown",
+    );
+    const conflictId = sanitizeUpstreamMessage(
+      crossAccountConflict.id ?? "unknown",
+      "unknown",
+    );
+    fail(
+      "GITHUB_INSTALLATION_ACCOUNT_CONFLICT",
+      `GitHub App installation ${params.installationId} is already actively connected to account "${existingLogin}" (resource ${conflictId}) on tenant ${params.tenantId}.`,
+      `Confirm --installation-id and --repo refer to the same GitHub account, or disconnect resource ${conflictId} before binding installation ${params.installationId} to ${params.repoOwner}.`,
+    );
   }
 
-  const updatableByAccount = tenantRecords.find(
-    (record) =>
-      record.id !== undefined &&
-      record.version !== undefined &&
-      exactStringMatch(record.data.accountLogin, params.repoOwner, true),
+  const accountMatches = tenantRecords.filter((record) =>
+    exactStringMatch(record.data.accountLogin, params.repoOwner, true),
   );
-  const updatableByInstallation =
-    updatableByAccount ??
-    tenantRecords.find(
-      (record) =>
-        record.id !== undefined &&
-        record.version !== undefined &&
-        String(record.data.installationId ?? "") === params.installationId,
+  if (accountMatches.length > 0) {
+    // Evaluate the newest record for (tenantId, accountLogin) first so older duplicates cannot mask newer changes.
+    const newestAccountMatch = accountMatches[0];
+    if (isExactConnectedMatch(newestAccountMatch.data, params)) {
+      return {
+        mode: "unchanged",
+        existing: newestAccountMatch,
+        data: cloneStoredRecordData(newestAccountMatch.data),
+      };
+    }
+
+    // Prefer matching CLI-owned records for in-place PUT updates to avoid touching Portal OAuth records.
+    const target =
+      accountMatches.find((record) => isCliOwnedRecord(record.data)) ??
+      newestAccountMatch;
+    const sameInstallation = matchesInstallationId(
+      target.data,
+      params.installationId,
     );
 
-  if (updatableByInstallation) {
-    const sameInstallation =
-      String(updatableByInstallation.data.installationId ?? "") ===
-      params.installationId;
+    if (isPortalOAuthRecord(target.data)) {
+      if (!sameInstallation) {
+        if (!isExplicitlyDisconnected(target.data)) {
+          const existingId = sanitizeUpstreamMessage(
+            target.id ?? "unknown",
+            "unknown",
+          );
+          const existingInstallation = sanitizeUpstreamMessage(
+            String(target.data.installationId ?? "unknown"),
+            "unknown",
+          );
+          fail(
+            "GITHUB_PORTAL_CONNECTION_CONFLICT",
+            `Account "${params.repoOwner}" already has an Admin Portal OAuth-verified GitHub connection (resource ${existingId}, installation ${existingInstallation}) on tenant ${params.tenantId}.`,
+            `Reconnect or update the GitHub App installation for ${params.repoOwner} in Admin Portal deployment settings, or disconnect the existing Portal OAuth record (${existingId}) first.`,
+          );
+        }
+        return {
+          mode: "create",
+          data: buildGitHubConnectionPayload({
+            tenantId: params.tenantId,
+            installationId: params.installationId,
+            repoOwner: params.repoOwner,
+            repoSlug: params.repoSlug,
+            connectedBy: params.connectedBy,
+            accountType: params.accountType,
+            repositorySelection: params.repositorySelection,
+            connectedAt: params.connectedAt,
+          }),
+        };
+      }
+      requireUpdatableRecord(target, params.tenantId);
+      return {
+        mode: "update",
+        existing: target,
+        data: buildMergedSameInstallationPayload(target.data, params, {
+          portalOAuth: true,
+          preserveAccountLogin: true,
+        }),
+      };
+    }
+
+    requireUpdatableRecord(target, params.tenantId);
+    if (sameInstallation) {
+      return {
+        mode: "update",
+        existing: target,
+        data: buildMergedSameInstallationPayload(target.data, params, {
+          portalOAuth: false,
+          preserveAccountLogin: false,
+        }),
+      };
+    }
     return {
       mode: "update",
-      existing: updatableByInstallation,
+      existing: target,
       data: buildGitHubConnectionPayload({
         tenantId: params.tenantId,
         installationId: params.installationId,
         repoOwner: params.repoOwner,
         repoSlug: params.repoSlug,
         connectedBy: params.connectedBy,
-        accountType:
-          params.accountType ??
-          (sameInstallation
-            ? optionalAccountType(updatableByInstallation.data.accountType)
-            : undefined),
-        repositorySelection:
-          params.repositorySelection ??
-          (sameInstallation
-            ? optionalRepositorySelection(
-                updatableByInstallation.data.repositorySelection,
-              )
-            : undefined),
+        accountType: params.accountType,
+        repositorySelection: params.repositorySelection,
+        connectedAt: params.connectedAt,
+      }),
+    };
+  }
+
+  // Only match by installationId when the record's accountLogin is blank/malformed (schema repair) or status !== connected.
+  const installationMatches = tenantRecords.filter(
+    (record) =>
+      matchesInstallationId(record.data, params.installationId) &&
+      (validAccountLogin(record.data) === undefined ||
+        !isActiveConnectionStatus(record.data)),
+  );
+  const byInstallation =
+    installationMatches.find((record) => isCliOwnedRecord(record.data)) ??
+    installationMatches[0];
+  if (byInstallation) {
+    const repairBlankLogin = validAccountLogin(byInstallation.data) === undefined;
+    if (isPortalOAuthRecord(byInstallation.data)) {
+      if (repairBlankLogin) {
+        const existingId = sanitizeUpstreamMessage(
+          byInstallation.id ?? "unknown",
+          "unknown",
+        );
+        fail(
+          "GITHUB_PORTAL_CONNECTION_CONFLICT",
+          `GitHub App installation ${params.installationId} matches an Admin Portal OAuth-verified record (${existingId}) with an unreadable account login on tenant ${params.tenantId}.`,
+          `Reconnect the GitHub App installation in Admin Portal deployment settings or disconnect record ${existingId} first.`,
+        );
+      }
+      return {
+        mode: "create",
+        data: buildGitHubConnectionPayload({
+          tenantId: params.tenantId,
+          installationId: params.installationId,
+          repoOwner: params.repoOwner,
+          repoSlug: params.repoSlug,
+          connectedBy: params.connectedBy,
+          accountType: params.accountType,
+          repositorySelection: params.repositorySelection,
+          connectedAt: params.connectedAt,
+        }),
+      };
+    }
+    requireUpdatableRecord(byInstallation, params.tenantId);
+    if (repairBlankLogin) {
+      return {
+        mode: "update",
+        existing: byInstallation,
+        data: buildMergedSameInstallationPayload(byInstallation.data, params, {
+          portalOAuth: false,
+          preserveAccountLogin: false,
+        }),
+      };
+    }
+    return {
+      mode: "update",
+      existing: byInstallation,
+      data: buildGitHubConnectionPayload({
+        tenantId: params.tenantId,
+        installationId: params.installationId,
+        repoOwner: params.repoOwner,
+        repoSlug: params.repoSlug,
+        connectedBy: params.connectedBy,
+        accountType: params.accountType,
+        repositorySelection: params.repositorySelection,
         connectedAt: params.connectedAt,
       }),
     };
@@ -456,36 +824,30 @@ during \`eai deploy app\`.
         allowOutsideProject: true,
         allowSelectedWorkspaceOutsideProject: true,
         validatePublicApiUrl: requireManagedPublicApiUrl,
+        onError: (code, message) => {
+          const entry = errorCatalog[code];
+          fail(
+            code,
+            sanitizeUpstreamMessage(message ?? entry.message, entry.message),
+            entry.suggestion,
+          );
+        },
       });
-      if (input.tenantId && context.tenantId !== input.tenantId) {
+      const tenantId = requireManagedScopeIdentifier(
+        context.tenantId,
+        "Tenant ID",
+      );
+      if (input.tenantId && tenantId !== input.tenantId) {
         fail(
           "TENANT_ACCOUNT_MISMATCH",
-          `Active tenant ${context.tenantId} does not match ${input.tenantId}.`,
+          `Active tenant ${tenantId} does not match ${input.tenantId}.`,
           `Run \`eai tenant select ${input.tenantId}\`, then confirm with \`eai whoami\`.`,
         );
       }
-      const tenantId = context.tenantId;
-      const existingRecords: ExistingGitHubConnectionRecord[] = [];
-      for (let page = 1; page <= MAX_LIST_PAGES; page += 1) {
-        const listResponse = await context.client.listResources(
-          GITHUB_CONNECTION_OBJECT_TYPE,
-          { page, limit: LIST_PAGE_LIMIT, sort: "-connectedAt" },
-        );
-        if (page === 1 && listResponse.status === 404) break;
-        const listPayload = await responsePayload(listResponse);
-        if (!listResponse.ok) {
-          fail(
-            "GITHUB_CONNECTION_LIST_FAILED",
-            apiMessage(
-              listPayload,
-              `${listResponse.status} ${listResponse.statusText}`,
-            ),
-            connectionApiNextAction(listResponse.status, tenantId),
-          );
-        }
-        existingRecords.push(...extractRecords(listPayload));
-        if (listPayload.hasNextPage !== true) break;
-      }
+      const existingRecords = await listTenantGitHubConnections(
+        context.client,
+        tenantId,
+      );
 
       const plan = planGitHubConnectionUpsert({
         records: existingRecords,
@@ -511,11 +873,12 @@ during \`eai deploy app\`.
           );
           const createPayload = await responsePayload(createResponse);
           if (!createResponse.ok) {
+            const fallback = `${createResponse.status} ${createResponse.statusText}`;
             fail(
               "GITHUB_CONNECTION_WRITE_FAILED",
-              apiMessage(
-                createPayload,
-                `${createResponse.status} ${createResponse.statusText}`,
+              sanitizeUpstreamMessage(
+                apiMessage(createPayload, fallback),
+                fallback,
               ),
               connectionApiNextAction(createResponse.status, tenantId),
             );
@@ -530,11 +893,17 @@ during \`eai deploy app\`.
             version = createPayload.version;
           }
           action = "created";
-        } else if (
-          plan.mode === "update" &&
-          plan.existing?.id !== undefined &&
-          plan.existing.version !== undefined
-        ) {
+        } else if (plan.mode === "update") {
+          if (
+            plan.existing?.id === undefined ||
+            plan.existing.version === undefined
+          ) {
+            fail(
+              "GITHUB_CONNECTION_RECORD_UNUPDATABLE",
+              `Existing GitHub connection record for tenant ${tenantId} is missing a valid resource ID or integer version.`,
+              "Inspect the tenant `github-connection` records in Admin Portal or PublicAPI and retry.",
+            );
+          }
           const updateResponse = await context.client.updateResource(
             GITHUB_CONNECTION_OBJECT_TYPE,
             plan.existing.id,
@@ -543,11 +912,12 @@ during \`eai deploy app\`.
           );
           const updatePayload = await responsePayload(updateResponse);
           if (!updateResponse.ok) {
+            const fallback = `${updateResponse.status} ${updateResponse.statusText}`;
             fail(
               "GITHUB_CONNECTION_WRITE_FAILED",
-              apiMessage(
-                updatePayload,
-                `${updateResponse.status} ${updateResponse.statusText}`,
+              sanitizeUpstreamMessage(
+                apiMessage(updatePayload, fallback),
+                fallback,
               ),
               connectionApiNextAction(updateResponse.status, tenantId),
             );

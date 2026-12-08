@@ -7,6 +7,7 @@ import type {
 } from "../lib/api.js";
 import type { CommandContext } from "../lib/context.js";
 import { readManagedPublicResponseText } from "../lib/api.js";
+import { isManagedScopeIdentifier } from "../lib/eai-managed-identifiers.js";
 import type { CliManagedSourceScope } from "../lib/eai-managed-source-client.js";
 import type { ManagedDeployState } from "../lib/eai-managed-deploy.js";
 
@@ -170,6 +171,37 @@ export function apiErrorCode(
   return undefined;
 }
 
+const REPO_SLUG_PATTERN =
+  /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?\/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
+const INSTALLATION_ID_PATTERN = /^[1-9]\d{0,18}$/;
+
+function safeNextActionTenantId(tenantId: string): string {
+  const trimmed = tenantId.trim();
+  return isManagedScopeIdentifier(trimmed) ? trimmed : "<tenant-id>";
+}
+
+function safeNextActionRepo(repo: string): string {
+  const trimmed = repo.trim();
+  return REPO_SLUG_PATTERN.test(trimmed) ? trimmed : "<owner/repo>";
+}
+
+function safeNextActionInstallationId(
+  installationId?: string | number,
+): string {
+  if (typeof installationId === "number") {
+    return Number.isSafeInteger(installationId) && installationId > 0
+      ? String(installationId)
+      : "<installation-id>";
+  }
+  if (typeof installationId === "string") {
+    const trimmed = installationId.trim();
+    return INSTALLATION_ID_PATTERN.test(trimmed)
+      ? trimmed
+      : "<installation-id>";
+  }
+  return "<installation-id>";
+}
+
 export function repositoryNextAction(
   status: number,
   message: string,
@@ -180,32 +212,45 @@ export function repositoryNextAction(
 ): string {
   const normalized = message.toLowerCase();
   const normalizedCode = (errorCode ?? "").trim().toUpperCase();
+  const displayTenant = safeNextActionTenantId(tenantId);
+  const displayRepo = safeNextActionRepo(repo);
+  const installFlag = safeNextActionInstallationId(installationId);
+  const connectAction = `Bind the GitHub App installation to tenant ${displayTenant} with \`eai deploy github connect --tenant-id ${displayTenant} --installation-id ${installFlag} --repo ${displayRepo}\` or in Admin Portal deployment settings, then retry.`;
+  const installAction = `Install the EAI GitHub App for ${displayRepo}, then retry with the exact installation ID.`;
   if (status === 401)
     return "Run `eai login`, confirm the account with `eai whoami`, then retry.";
-  if (
-    status < 500 &&
-    (normalizedCode === "GITHUB_CONNECTION_NOT_AUTHORIZED" ||
+  if (status < 500) {
+    if (normalizedCode === "GITHUB_CONNECTION_NOT_AUTHORIZED") {
+      return connectAction;
+    }
+    if (
+      normalizedCode === "GITHUB_REPOSITORY_NOT_AUTHORIZED" ||
+      normalizedCode === "GITHUB_REPOSITORY_AUTHORITY_MISMATCH"
+    ) {
+      return installAction;
+    }
+    const hasConflictingNonConnectionCode =
+      normalizedCode.length > 0 &&
+      normalizedCode !== "FORBIDDEN" &&
+      normalizedCode !== "HTTP_403";
+    const isGitHubConnectionMessage =
       normalized.includes("github_connection_not_authorized") ||
       normalized.includes("github-connection") ||
       normalized.includes("github connection") ||
-      normalized.includes("connection"))
-  ) {
-    const installFlag =
-      installationId !== undefined
-        ? String(installationId)
-        : "<installation-id>";
-    return `Bind the GitHub App installation to tenant ${tenantId} with \`eai deploy github connect --tenant-id ${tenantId} --installation-id ${installFlag} --repo ${repo}\` or in Admin Portal deployment settings, then retry.`;
-  }
-  if (
-    status < 500 &&
-    (normalizedCode === "GITHUB_REPOSITORY_NOT_AUTHORIZED" ||
-      normalizedCode === "GITHUB_REPOSITORY_AUTHORITY_MISMATCH" ||
-      normalized.includes("installation"))
-  ) {
-    return `Install the EAI GitHub App for ${repo}, then retry with the exact installation ID.`;
+      (normalized.includes("connection") && normalized.includes("github"));
+    if (!hasConflictingNonConnectionCode && isGitHubConnectionMessage) {
+      return connectAction;
+    }
+    if (
+      (!hasConflictingNonConnectionCode ||
+        normalizedCode.startsWith("GITHUB_")) &&
+      normalized.includes("installation")
+    ) {
+      return installAction;
+    }
   }
   if (status === 403 && normalized.includes("tenant")) {
-    return `Select an account with access to tenant ${tenantId}, then run \`eai whoami\` and retry.`;
+    return `Select an account with access to tenant ${displayTenant}, then run \`eai whoami\` and retry.`;
   }
   if (status === 403)
     return "Ask a tenant administrator for app-source permission, then retry.";

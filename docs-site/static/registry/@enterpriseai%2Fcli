@@ -480,12 +480,12 @@
       },
       "dist": {
         "tarball": "https://eai-support.github.io/eai/registry/-/@enterpriseai/cli-3.20.21.tgz",
-        "shasum": "2aa19ad9d24a00099856bd2486ac74139bd8da3e",
-        "integrity": "sha512-hjMB4PVpcn54bbQ8iSeJybjfjuHdMWqEUHHaAFZLZS7PWkB4xl/hXxSNbHjzYn6lNq1oqLrlKOaF3Q8qmxEoXg=="
+        "shasum": "978f71523c438e86bccb0ee910a3d1476947fcdf",
+        "integrity": "sha512-lKjDJs9wuF625AVdfpY7tYaWdNK9UPJagPR3dNZNBWaKKHV6QRz045m23YAd6xp43gFDuz8wodA7nlu1eovstg=="
       }
     }
   },
-  "modified": "2026-12-08T09:03:41.053Z",
+  "modified": "2026-12-08T09:29:50.356Z",
   "time": {
     "3.19.5": "2026-10-13T03:33:26.251Z",
     "3.20.0": "2026-10-14T02:38:51.024Z",
@@ -506,7 +506,7 @@
     "3.20.18": "2026-11-18T14:05:49.237Z",
     "3.20.19": "2026-11-26T03:02:58.116Z",
     "3.20.20": "2026-11-30T23:21:10.493Z",
-    "3.20.21": "2026-12-08T09:03:41.053Z",
-    "modified": "2026-12-08T09:03:41.053Z"
+    "3.20.21": "2026-12-08T09:29:50.356Z",
+    "modified": "2026-12-08T09:29:50.356Z"
   }
 }
