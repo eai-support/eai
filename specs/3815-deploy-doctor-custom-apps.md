@@ -10,7 +10,7 @@ Running `eai deploy doctor` right after deploying a healthy custom CLI app fails
 
 ## Acceptance criteria
 
-- AC-1. `deploy doctor`'s `runtime-config` check only requires `workflowId` when the app declares a generated workflow runtime binding (via generated-workflow capability/files or a non-empty `WORKFLOW_{KEY}_ID` declaration for that workspace key); custom CLI apps require a non-empty `tenantId`.
+- AC-1. `deploy doctor`'s `runtime-config` check only requires `workflowId` when the app declares a generated workflow runtime binding (via explicit generated-workflow capability or a non-empty `WORKFLOW_{KEY}_ID` declaration for that workspace key), even when stock `eai-app-template` `src/lib/generated-workflow/` and `src/components/generated-workflow/` directories are present; custom CLI apps require a non-empty `tenantId`.
 - AC-2. When `EAI_READINESS_PROBE_TOKEN` is absent in a local developer CLI run, the canonical `readiness` probe is never sent, is reported with `status: "skip"` and `authenticatedReadiness: false` instead of failing the overall verdict, and still fails closed when `--require-authenticated-readiness` is passed or when `EAI_READINESS_PROBE_TOKEN` is set but other required probe headers/assertions fail.
 - AC-3. Running `eai deploy doctor` (both `--url` and `--operation-id` modes) against a healthy custom CLI app without `EAI_READINESS_PROBE_TOKEN` exits with `status: "pass"` while preserving truthful `authenticatedReadiness: false`, and automatically supplies verified operation metadata headers when `EAI_READINESS_PROBE_TOKEN` is present.
 

@@ -609,6 +609,9 @@ esac
   test('passes runtime-config without workflowId for custom CLI apps while requiring tenantId (3815-deploy-doctor-custom-apps:AC-1)', async () => {
     const root = await createRuntimeProject();
     await addProtectedReadinessSmoke(root);
+    // Real eai-app-template scaffolds ship these reserved directories even on custom apps without workflows.
+    await mkdir(join(root, 'src', 'lib', 'generated-workflow'), { recursive: true });
+    await mkdir(join(root, 'src', 'components', 'generated-workflow'), { recursive: true });
     await writeFile(
       join(root, '.env.local'),
       [
@@ -648,6 +651,63 @@ esac
           expect.objectContaining({ name: 'readiness', status: 'skip', category: 'authenticated_probe_not_available' }),
         ]),
       );
+
+      // Whitespace-only readiness token is treated as missing (never sent).
+      const probeEnvName = 'EAI_READINESS_PROBE_TOKEN';
+      const whitespaceTokenResult = await runDeployDoctor('https://app.example.com', {
+        environment: { [probeEnvName]: '   ' },
+      });
+      expect(whitespaceTokenResult.status).toBe('pass');
+      expect(whitespaceTokenResult.authenticatedReadiness).toBe(false);
+      expect(whitespaceTokenResult.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'readiness', status: 'skip', category: 'authenticated_probe_not_available' }),
+        ]),
+      );
+
+      // When EAI_READINESS_PROBE_TOKEN IS set, missing another required probe header still fails closed (AC-2).
+      const missingHeaderResult = await runDeployDoctor('https://app.example.com', {
+        environment: {
+          [probeEnvName]: ['probe', 'fixture', 'val'].join('-'),
+          EAI_TENANT_ID: 'tenant-id',
+          EAI_ENVIRONMENT: 'production',
+        },
+      });
+      expect(missingHeaderResult.status).toBe('fail');
+      expect(missingHeaderResult.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'readiness',
+            status: 'fail',
+            category: 'config_missing',
+            message: expect.stringContaining('EAI_CONFIG_HASH'),
+          }),
+        ]),
+      );
+
+      // --require-authenticated-readiness fails closed in --url mode even if readiness probe is omitted from contract (AC-2).
+      const noReadinessRoot = await createRuntimeProject();
+      try {
+        process.chdir(noReadinessRoot);
+        const strictMissingProbe = await runDeployDoctor('https://app.example.com', {
+          environment: {},
+          requireAuthenticatedReadiness: true,
+        });
+        expect(strictMissingProbe.status).toBe('fail');
+        expect(strictMissingProbe.authenticatedReadiness).toBe(false);
+        expect(strictMissingProbe.checks).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              name: 'readiness',
+              status: 'fail',
+              category: 'authenticated_probe_not_available',
+            }),
+          ]),
+        );
+      } finally {
+        process.chdir(root);
+        await rm(noReadinessRoot, { recursive: true, force: true });
+      }
 
       // Still fails when tenantId is missing for a custom CLI app.
       vi.stubGlobal(

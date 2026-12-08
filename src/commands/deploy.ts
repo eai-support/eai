@@ -547,15 +547,6 @@ function hasTenantWorkflowProblem(
   return null;
 }
 
-async function pathExists(targetPath: string): Promise<boolean> {
-  try {
-    await access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function buildWorkflowRequirementCheck(
   projectRoot: string,
   contract: NormalizedRuntimeContract,
@@ -565,12 +556,6 @@ async function buildWorkflowRequirementCheck(
       ? (contract.raw.capabilities as Record<string, unknown>)
       : {};
   if (capabilities.generatedWorkflow === true || capabilities.generatedWorkflowRuntime === true) {
-    return () => true;
-  }
-  const hasGeneratedWorkflowDir =
-    (await pathExists(join(projectRoot, 'src', 'lib', 'generated-workflow'))) ||
-    (await pathExists(join(projectRoot, 'src', 'components', 'generated-workflow')));
-  if (hasGeneratedWorkflowDir) {
     return () => true;
   }
   if (capabilities.tenantWorkflowConfiguration === false) {
@@ -629,18 +614,18 @@ function resolveSmokeHeaders(
   const missing = new Set<string>();
   const headers: Record<string, string> = {};
 
-  if (test.requiresSecret && !environment[test.requiresSecret]) {
+  if (test.requiresSecret && !environment[test.requiresSecret]?.trim()) {
     missing.add(test.requiresSecret);
   }
 
   for (const [name, template] of Object.entries(test.headers ?? {})) {
     headers[name] = template.replace(ENV_REFERENCE_PATTERN, (_match, variable: string) => {
       const value = environment[variable];
-      if (value === undefined || value === '') {
+      if (value === undefined || value.trim() === '') {
         missing.add(variable);
         return '';
       }
-      return value;
+      return value.trim();
     });
   }
 
@@ -691,6 +676,8 @@ async function runDoctorCheck(
         authenticated,
       };
     }
+    const forceStrictFail =
+      isOperatorManagedReadinessProbe(test) && Boolean(options.requireAuthenticatedReadiness);
     return {
       name: test.name,
       method: test.method,
@@ -699,7 +686,7 @@ async function runDoctorCheck(
       category: resolved.missingSecret
         ? 'authenticated_probe_not_available'
         : 'config_missing',
-      status: test.optional ? 'warning' : 'fail',
+      status: !forceStrictFail && test.optional ? 'warning' : 'fail',
       message: `Probe was not sent because required environment configuration is unavailable: ${missingNames}.`,
       fix: `Set ${missingNames} in the deploy-doctor process environment, then run the command again.`,
       authenticated,
@@ -910,18 +897,43 @@ export async function runDeployDoctor(
     });
   }
 
-  const summary = {
-    pass: checks.filter((check) => check.status === 'pass').length,
-    fail: checks.filter((check) => check.status === 'fail').length,
-    warning: checks.filter((check) => check.status === 'warning').length,
-    skip: checks.filter((check) => check.status === 'skip').length,
-  };
   const authenticatedReadiness = checks.some(check =>
     check.name === MANAGED_READINESS_PROBE.name
     && check.method === MANAGED_READINESS_PROBE.method
     && check.path === MANAGED_READINESS_PROBE.path
     && check.authenticated
     && check.status === 'pass');
+
+  if (options.requireAuthenticatedReadiness && !authenticatedReadiness) {
+    const hasFailedReadiness = checks.some(
+      (check) =>
+        check.name === MANAGED_READINESS_PROBE.name &&
+        check.method === MANAGED_READINESS_PROBE.method &&
+        check.path === MANAGED_READINESS_PROBE.path &&
+        check.status === 'fail',
+    );
+    if (!hasFailedReadiness) {
+      checks.push({
+        name: MANAGED_READINESS_PROBE.name,
+        method: MANAGED_READINESS_PROBE.method,
+        path: MANAGED_READINESS_PROBE.path,
+        url: combineUrl(baseUrl, MANAGED_READINESS_PROBE.path),
+        category: 'authenticated_probe_not_available',
+        status: 'fail',
+        message:
+          'Authenticated readiness was required, but the canonical GET /api/eai/readiness probe did not pass with a declared secret.',
+        fix: 'Declare the canonical readiness smoke test with requiresSecret and supply its environment variables, then run deploy doctor again.',
+        authenticated: false,
+      });
+    }
+  }
+
+  const summary = {
+    pass: checks.filter((check) => check.status === 'pass').length,
+    fail: checks.filter((check) => check.status === 'fail').length,
+    warning: checks.filter((check) => check.status === 'warning').length,
+    skip: checks.filter((check) => check.status === 'skip').length,
+  };
 
   return {
     url: baseUrl,
@@ -985,21 +997,21 @@ async function runManagedDeployDoctor(options: ManagedDoctorOptions): Promise<Ma
   const revision = operation.sourceRevision;
   const commitSha = requireCommitSha(revision.commitSha);
   const doctorEnvironment: NodeJS.ProcessEnv = { ...process.env };
-  const setIfMissing = (key: string, value: unknown): void => {
-    if (!doctorEnvironment[key] && typeof value === 'string' && value.trim()) {
+  const setFromOperation = (key: string, value: unknown): void => {
+    if (typeof value === 'string' && value.trim()) {
       doctorEnvironment[key] = value.trim();
     }
   };
   const operationEnvironment =
-    operation.setup && typeof operation.setup === 'object' && !Array.isArray(operation.setup)
+    (operation.setup && typeof operation.setup === 'object' && !Array.isArray(operation.setup)
       ? (operation.setup as Record<string, unknown>).environment
-      : undefined;
-  setIfMissing('NEXT_PUBLIC_EAI_TENANT_ID', targetTenantId);
-  setIfMissing('EAI_TENANT_ID', targetTenantId);
-  setIfMissing('EAI_PRODUCT_SLUG', appKey);
-  setIfMissing('EAI_ENVIRONMENT', operationEnvironment);
-  setIfMissing('EAI_CONFIG_HASH', configHash);
-  setIfMissing('EAI_DEPLOYMENT_ID', operation.deploymentId);
+      : undefined) ?? operation.environment;
+  setFromOperation('NEXT_PUBLIC_EAI_TENANT_ID', targetTenantId);
+  setFromOperation('EAI_TENANT_ID', targetTenantId);
+  setFromOperation('EAI_PRODUCT_SLUG', appKey);
+  setFromOperation('EAI_ENVIRONMENT', operationEnvironment);
+  setFromOperation('EAI_CONFIG_HASH', configHash);
+  setFromOperation('EAI_DEPLOYMENT_ID', operation.deploymentId);
 
   const strictReadiness =
     Boolean(options.requireAuthenticatedReadiness) ||
