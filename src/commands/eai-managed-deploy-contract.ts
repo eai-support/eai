@@ -142,26 +142,70 @@ export function apiMessage(
   return fallback;
 }
 
+export function apiErrorCode(
+  payload: Record<string, unknown>,
+): string | undefined {
+  if (typeof payload.code === "string" && payload.code.trim())
+    return payload.code.trim();
+  if (typeof payload.error === "string" && payload.error.trim())
+    return payload.error.trim();
+  if (
+    isRecord(payload.error) &&
+    typeof payload.error.code === "string" &&
+    payload.error.code.trim()
+  ) {
+    return payload.error.code.trim();
+  }
+  if (isRecord(payload.detail)) {
+    if (
+      typeof payload.detail.error === "string" &&
+      payload.detail.error.trim()
+    ) {
+      return payload.detail.error.trim();
+    }
+    if (typeof payload.detail.code === "string" && payload.detail.code.trim()) {
+      return payload.detail.code.trim();
+    }
+  }
+  return undefined;
+}
+
 export function repositoryNextAction(
   status: number,
   message: string,
   tenantId: string,
   repo: string,
+  errorCode?: string,
+  installationId?: string | number,
 ): string {
   const normalized = message.toLowerCase();
+  const normalizedCode = (errorCode ?? "").trim().toUpperCase();
   if (status === 401)
     return "Run `eai login`, confirm the account with `eai whoami`, then retry.";
-  if (status === 403 && normalized.includes("tenant")) {
-    return `Select an account with access to tenant ${tenantId}, then run \`eai whoami\` and retry.`;
+  if (
+    status < 500 &&
+    (normalizedCode === "GITHUB_CONNECTION_NOT_AUTHORIZED" ||
+      normalized.includes("github_connection_not_authorized") ||
+      normalized.includes("github-connection") ||
+      normalized.includes("github connection") ||
+      normalized.includes("connection"))
+  ) {
+    const installFlag =
+      installationId !== undefined
+        ? String(installationId)
+        : "<installation-id>";
+    return `Bind the GitHub App installation to tenant ${tenantId} with \`eai deploy github connect --tenant-id ${tenantId} --installation-id ${installFlag} --repo ${repo}\` or in Admin Portal deployment settings, then retry.`;
   }
   if (
-    normalized.includes("github-connection") ||
-    normalized.includes("connection")
+    status < 500 &&
+    (normalizedCode === "GITHUB_REPOSITORY_NOT_AUTHORIZED" ||
+      normalizedCode === "GITHUB_REPOSITORY_AUTHORITY_MISMATCH" ||
+      normalized.includes("installation"))
   ) {
-    return `Create or repair the tenant GitHub connection for ${repo}, then retry with its installation ID.`;
-  }
-  if (normalized.includes("installation")) {
     return `Install the EAI GitHub App for ${repo}, then retry with the exact installation ID.`;
+  }
+  if (status === 403 && normalized.includes("tenant")) {
+    return `Select an account with access to tenant ${tenantId}, then run \`eai whoami\` and retry.`;
   }
   if (status === 403)
     return "Ask a tenant administrator for app-source permission, then retry.";
