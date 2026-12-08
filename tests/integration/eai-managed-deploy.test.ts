@@ -1222,6 +1222,42 @@ describe('eai deploy app --target eai', () => {
       expect(process.exitCode).toBe(0);
     });
 
+    test('3811-cli-review-recovery-409-message:AC-1 prints sanitized HTTP 409 Portal refusal details in json and text formats', async () => {
+      const identity = stubManagedOperation(managedOperation('preview')).getMockImplementation()!;
+      vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+        if (String(input) === recoveryUrl) {
+          return jsonResponse(
+            { error: 'cli_managed_review_failure', message: 'No required EAI review check failed.' },
+            409,
+          );
+        }
+        return identity(input);
+      }));
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await recover([], 'json');
+      const payload = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
+      expect(payload).toMatchObject({
+        ok: false,
+        error: {
+          code: 'MANAGED_REVIEW_RECOVERY_REFUSED',
+          message: expect.stringContaining('No required EAI review check failed.'),
+          details: {
+            httpStatus: 409,
+            operationId: reviewOperationId,
+            serverMessage: 'No required EAI review check failed.',
+          },
+        },
+      });
+      expect(process.exitCode).toBe(1);
+
+      const errLines: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errLines.push(args.map(String).join(' ')); });
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      await recover([], 'text');
+      expect(errLines.join('\n')).toContain('No required EAI review check failed.');
+      expect(process.exitCode).toBe(1);
+    });
+
     test('rejects a customer-owned operation before any Portal request', async () => {
       const { requests } = stubRecovery({ ...managedOperation(), sourceMode: 'source-unknown' });
       const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);

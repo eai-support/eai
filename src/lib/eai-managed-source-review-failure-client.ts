@@ -1,14 +1,17 @@
+import { stripVTControlCharacters } from "node:util";
 import { PlatformAPIClient, awaitManagedRequestDeadline, readManagedPublicResponseTextBounded } from "./api.js";
 import { getAccessToken } from "./auth.js";
 import { ManagedSourceError } from "./eai-managed-source.js";
 import type { CliManagedSourceScope } from "./eai-managed-source-client-types.js";
 import { isApprovedManagedPortalOrigin } from "./eai-managed-source-link-client.js";
+import { redactSupportText } from "./support-redaction.js";
 
 const OPERATION_ID = /^cli-managed-[a-f0-9]{32}$/;
 const RECOVERY_PATH = "/api/platform/generated-apps/cli-managed-source/managed-review-failure";
 export const MANAGED_REVIEW_FAILURE_CODE = "managed_review_checks_failed";
 // 20 checks of at most ~700 bytes each plus the envelope; anything larger is not a valid recovery result.
 const MAX_RECOVERY_RESPONSE_BYTES = 32 * 1024;
+const MAX_RECOVERY_ERROR_MESSAGE_LENGTH = 300;
 
 export interface ManagedReviewFailedCheck {
   readonly name: string;
@@ -43,6 +46,31 @@ function failedChecks(value: unknown): ManagedReviewFailedCheck[] | undefined {
   return checks.every(Boolean) ? (checks as ManagedReviewFailedCheck[]) : undefined;
 }
 
+function sanitizedRecoveryErrorMessage(
+  body: string,
+  sensitiveValues: readonly string[],
+): string | undefined {
+  if (!body) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const rawMessage = (parsed as Record<string, unknown>).message;
+  if (typeof rawMessage !== "string") return undefined;
+  // SECURITY: redact credentials and strip terminal/bidi/control sequences before surfacing Portal 4xx text.
+  const sanitized = stripVTControlCharacters(redactSupportText(rawMessage, sensitiveValues))
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(CONTROL_CHARACTERS, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_RECOVERY_ERROR_MESSAGE_LENGTH)
+    .trim();
+  return sanitized.length > 0 ? sanitized : undefined;
+}
+
 function uncertainRecovery(operationId: string): ManagedSourceError {
   return new ManagedSourceError(
     "MANAGED_REVIEW_RECOVERY_UNCERTAIN",
@@ -73,11 +101,13 @@ export async function recoverFailedCliManagedReview(
     );
   }
   const signal = client.managedSourceUploadSignal();
+  let accessToken: string;
   let response: Response;
   try {
     client.assertProfileAuthority();
     const token = await awaitManagedRequestDeadline(signal, getAccessToken());
     if (!token) throw new ManagedSourceError("EAI_LOGIN_REQUIRED", "Sign in with eai login before recovering a review.");
+    accessToken = token;
     client.assertProfileAuthority();
     response = await fetch(url.href, {
       method: "POST",
@@ -107,10 +137,23 @@ export async function recoverFailedCliManagedReview(
     throw uncertainRecovery(operationId);
   }
   if (!response.ok) {
+    const serverMessage =
+      response.status >= 400 && response.status < 500
+        ? sanitizedRecoveryErrorMessage(body, [accessToken])
+        : undefined;
+    const reason = serverMessage
+      ? `: ${/[.!?]$/.test(serverMessage) ? serverMessage : `${serverMessage}.`}`
+      : ".";
     throw new ManagedSourceError(
       response.status === 409 ? "MANAGED_REVIEW_RECOVERY_REFUSED" : "MANAGED_REVIEW_RECOVERY_UNAVAILABLE",
-      `The EAI review recovery did not return a confirmed result (HTTP ${response.status}). Preserve operation ${operationId} and inspect it before starting another publication.`,
-      { details: { httpStatus: response.status, operationId } },
+      `The EAI review recovery did not return a confirmed result (HTTP ${response.status})${reason} Preserve operation ${operationId} and inspect it before starting another publication.`,
+      {
+        details: {
+          httpStatus: response.status,
+          operationId,
+          ...(serverMessage ? { serverMessage } : {}),
+        },
+      },
     );
   }
   let parsed: { operationId?: unknown; status?: unknown; error?: { code?: unknown; failedChecks?: unknown } } = {};
