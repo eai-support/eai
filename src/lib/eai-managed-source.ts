@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import inquirer from 'inquirer';
@@ -13,6 +14,7 @@ import {
 } from './eai-managed-root-binding.js';
 
 const exec = promisify(execFile);
+const require = createRequire(import.meta.url);
 export const CLI_MANAGED_SOURCE_SCHEMA = 'eai.cli_managed_source_bundle.v2';
 /** INVARIANT: V1 uploads are partial; only the digest-bound V2 schema authorizes omission deletions. */
 export type CliManagedSourceSchema = 'eai.cli_managed_source_bundle.v1' | typeof CLI_MANAGED_SOURCE_SCHEMA;
@@ -100,6 +102,17 @@ async function assertSourceProjectRoot(
 
 function digest(value: Buffer | string): string {
   return `sha256:${createHash('sha256').update(value).digest('hex')}`;
+}
+
+function bundledTemplateCommitSha(): string | undefined {
+  try {
+    const commit = (require('../../resources/linked-sources.json') as {
+      appTemplate?: { commit?: unknown };
+    }).appTemplate?.commit;
+    return typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit) ? commit : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Mirrors the server boundary: complete authored source cannot replace deployment-owned controls. */
@@ -457,10 +470,35 @@ export async function buildCliManagedSourceBundle(
   const paths = inventory.filter(path => isManagedAppSourcePath(path));
   if (paths.length < 1 || paths.length > CLI_MANAGED_SOURCE_LIMITS.maxFiles) throw new ManagedSourceError('SOURCE_FILE_COUNT_LIMIT', 'EAI-maintained source requires 1 to 500 app-owned files.');
   const { indexedModes, indexSnapshot } = await inspectSourceGit(rootBinding, paths, approvedIgnoredPaths);
+  let verifiedEvidenceTest: Awaited<ReturnType<typeof readBoundedSourceFile>> | undefined;
   if (paths.includes(EVIDENCE_TEST_PATH)) {
     const localTest = await readBoundedSourceFile(root, EVIDENCE_TEST_PATH, rootBinding);
+    verifiedEvidenceTest = localTest;
     const canonicalTest = await readFile(join(canonicalManagedDeployResourceRoot(), EVIDENCE_TEST_PATH));
-    if (digest(localTest.bytes) !== digest(canonicalTest)) {
+    // INVARIANT: During staged rollouts, an environment (e.g. TEST) may pin a reviewed template
+    // ahead of PROD and the CLI's bundled template (#3639/#3799). Enforce the bundled digest
+    // whenever the project uses the bundled template or migrated its pin, and require an untouched
+    // scaffold baseline for staged-template projects so server review verifies the target contract.
+    const bundledCommit = bundledTemplateCommitSha();
+    const matchesBundledCanonical = digest(localTest.bytes) === digest(canonicalTest);
+    let matchesUntouchedStagedBaseline = false;
+    if (
+      !matchesBundledCanonical
+      && !templateChanged
+      && Boolean(bundledCommit)
+      && templateCommitSha !== bundledCommit
+      && baseline.has(EVIDENCE_TEST_PATH)
+      && !changes.has(EVIDENCE_TEST_PATH)
+    ) {
+      try {
+        const baselineTest = await git(['show', `${initialCommit}:${EVIDENCE_TEST_PATH}`]);
+        matchesUntouchedStagedBaseline =
+          localTest.bytes.toString('utf8').replace(/\r\n/g, '\n') === baselineTest.replace(/\r\n/g, '\n');
+      } catch {
+        matchesUntouchedStagedBaseline = false;
+      }
+    }
+    if (!matchesBundledCanonical && !matchesUntouchedStagedBaseline) {
       throw new ManagedSourceError(
         'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
         `The scaffold's ${EVIDENCE_TEST_PATH} does not match the reviewed deployment workflow. Review the current app-template test, commit the migration, then retry the source review.`,
@@ -474,7 +512,9 @@ export async function buildCliManagedSourceBundle(
     const batch = paths.slice(offset, offset + 8);
     const loaded = await Promise.all(batch.map(async path => {
       if (isCredentialPath(path)) throw new ManagedSourceError('SOURCE_CREDENTIAL_DETECTED', `Remove the credential file ${path} from app source before publishing.`);
-      const { bytes, mode, identity } = await readBoundedSourceFile(root, path, rootBinding);
+      const { bytes, mode, identity } = path === EVIDENCE_TEST_PATH && verifiedEvidenceTest
+        ? verifiedEvidenceTest
+        : await readBoundedSourceFile(root, path, rootBinding);
       identities.set(path, identity);
       return { path, type: 'file' as const, mode: indexedModes.get(path) ?? mode, size: bytes.length, sha256: digest(bytes), contentBase64: bytes.toString('base64') };
     }));
