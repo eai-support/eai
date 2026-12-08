@@ -41,7 +41,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_github_pages:
-        description: Publish the public GitHub Pages copy (not required for Website-hosted Dev)
+        description: Publish the public GitHub Pages copy
         required: true
         default: false
         type: boolean
