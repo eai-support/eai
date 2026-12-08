@@ -1,6 +1,6 @@
 # Bundle the template v1.0.31 deployment workflow
 
-Issue [#3796](https://github.com/enterpriseaigroup/Issues2025/issues/3796)
+Issue: https://github.com/enterpriseaigroup/Issues2025/issues/3796
 
 ## Problem
 
