@@ -533,4 +533,157 @@ describe('PlatformAPIClient.classifyDocument', () => {
       });
     });
   });
+
+  test.each([
+    { command: 'classify', format: 'json' },
+    { command: 'classify', format: 'text' },
+    { command: 'upload', format: 'json' },
+    { command: 'upload', format: 'text' },
+  ] as const)(
+    '3828-docs-classify-error-details:AC-1 %s surfaces per-document error details in %s output',
+    async ({ command, format }) => {
+      const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+      process.chdir(project);
+      const filePath = join(env.dir, 'sample.pdf');
+      await writeFile(filePath, '%PDF-1.4\n%%EOF');
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      mockServer.server.use(http.post('https://test-api.example.com/v4/data/documents/upload', () =>
+        HttpResponse.json({
+          error: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+          acceptedJobs: 0,
+          documents: [
+            {
+              document_id: 'DOC-9001',
+              filename: 'sample.pdf',
+              status: 'failed',
+              error: 'Failed to initialize document analysis',
+            },
+          ],
+        }, { status: 503 })));
+
+      await docsCommand.parseAsync([
+        command, filePath, '--tenant-id', 'tenant-one',
+        '--vertical-key', 'business-docs', '--workflow-key', 'trust-review',
+        '--format', format,
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(1);
+      if (format === 'json') {
+        const result = JSON.parse(stdoutSpy.mock.calls.flat().join(''));
+        expect(result).toMatchObject({
+          ok: false,
+          status: 503,
+          error: {
+            code: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+            message: expect.stringContaining('Failed to initialize document analysis'),
+            documents: [
+              {
+                documentId: 'DOC-9001',
+                filename: 'sample.pdf',
+                status: 'failed',
+                error: 'Failed to initialize document analysis',
+              },
+            ],
+          },
+        });
+        expect(result.error.message).toContain('DOC-9001');
+      } else {
+        const textOutput = stderrSpy.mock.calls.flat().join('\n');
+        expect(textOutput).toContain('DOCUMENT_LIFECYCLE_NOT_ACCEPTED');
+        expect(textOutput).toContain('DOC-9001');
+        expect(textOutput).toContain('Failed to initialize document analysis');
+      }
+    },
+  );
+
+  test.each([
+    { command: 'classify', format: 'json' },
+    { command: 'classify', format: 'text' },
+    { command: 'upload', format: 'json' },
+    { command: 'upload', format: 'text' },
+  ] as const)(
+    '3828-docs-classify-error-details:AC-2 %s surfaces accepted formats for 415 rejections in %s output',
+    async ({ command, format }) => {
+      const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+      process.chdir(project);
+      const filePath = join(env.dir, 'notes.fixture');
+      await writeFile(filePath, 'fixture-content');
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      mockServer.server.use(http.post('https://test-api.example.com/v4/data/documents/upload', () =>
+        HttpResponse.json({
+          error: 'UNSUPPORTED_MEDIA_TYPE',
+          message: "Unsupported Media Type: File type '.fixture' not supported",
+          supportedExtensions: ['.docx', '.jpeg', '.jpg', '.pdf', '.png'],
+          supportedContentTypes: ['application/pdf', 'image/png'],
+        }, { status: 415 })));
+
+      await docsCommand.parseAsync([
+        command, filePath, '--tenant-id', 'tenant-one',
+        '--vertical-key', 'business-docs', '--workflow-key', 'trust-review',
+        '--format', format,
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(1);
+      if (format === 'json') {
+        const result = JSON.parse(stdoutSpy.mock.calls.flat().join(''));
+        expect(result).toMatchObject({
+          ok: false,
+          status: 415,
+          error: {
+            code: 'UNSUPPORTED_MEDIA_TYPE',
+            message: expect.stringContaining('.pdf'),
+            supportedExtensions: ['.docx', '.jpeg', '.jpg', '.pdf', '.png'],
+            supportedContentTypes: ['application/pdf', 'image/png'],
+          },
+        });
+        expect(result.error.message).toContain('Accepted formats:');
+      } else {
+        const textOutput = stderrSpy.mock.calls.flat().join('\n');
+        expect(textOutput).toContain('UNSUPPORTED_MEDIA_TYPE');
+        expect(textOutput).toContain(".fixture");
+        expect(textOutput).toContain('Accepted formats: .docx, .jpeg, .jpg, .pdf, .png');
+      }
+    },
+  );
+
+  test('3828-docs-classify-error-details:AC-2 readResponseError formats detail envelopes, acceptedFormats, and avoids duplicate format lists while preserving 422 redaction', async () => {
+    const publicApi415 = await readResponseError(new Response(JSON.stringify({
+      error: 'UNSUPPORTED_MEDIA_TYPE',
+      message: "Unsupported Media Type: File type '.fixture' not supported. Allowed types: .docx, .jpeg, .jpg, .pdf, .png",
+      supportedExtensions: ['.docx', '.jpeg', '.jpg', '.pdf', '.png'],
+      supportedContentTypes: ['application/pdf'],
+    }), { status: 415 }));
+    expect(publicApi415).toBe(
+      "UNSUPPORTED_MEDIA_TYPE: Unsupported Media Type: File type '.fixture' not supported. Allowed types: .docx, .jpeg, .jpg, .pdf, .png",
+    );
+
+    const detail415 = await readResponseError(new Response(JSON.stringify({
+      detail: {
+        error: 'KB_UNSUPPORTED_FILE_TYPE',
+        message: 'Unsupported Knowledge Base file type',
+        acceptedFormats: ['.pdf', '.txt'],
+      },
+    }), { status: 415 }));
+    expect(detail415).toBe('KB_UNSUPPORTED_FILE_TYPE: Unsupported Knowledge Base file type (Accepted formats: .pdf, .txt)');
+
+    const docOnly503 = await readResponseError(new Response(JSON.stringify({
+      error: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+      acceptedJobs: 0,
+      documents: [{ document_id: 'DOC-42', status: 'failed', error: 'ResourceAPI unavailable' }],
+    }), { status: 503 }));
+    expect(docOnly503).toBe('DOCUMENT_LIFECYCLE_NOT_ACCEPTED: DOC-42: ResourceAPI unavailable');
+
+    const redacted422 = await readResponseError(new Response(JSON.stringify({
+      error: 'VALIDATION_ERROR',
+      message: 'tax-file-secret',
+      documents: [{ document_id: 'DOC-99', error: 'tax-file-secret' }],
+      supportedExtensions: ['tax-file-secret'],
+    }), { status: 422, statusText: 'Unprocessable Entity' }));
+    expect(redacted422).toBe('VALIDATION_ERROR: Request validation failed');
+    expect(redacted422).not.toContain('tax-file-secret');
+  });
 });
