@@ -575,7 +575,7 @@ resourcesCommand
       const spinner = makeSpinner(options.format, `Batch creating ${type}...`);
       const res = await ctx.client.batchCreateResources(type, items);
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
       const data = await res.json();
@@ -692,7 +692,7 @@ resourcesCommand
       const spinner = makeSpinner(options.format, `Batch deleting ${type}...`);
       const res = await ctx.client.batchDeleteResources(type, ids);
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
       const data = await res.json();
@@ -966,7 +966,7 @@ resourcesCommand
     try {
       const res = await ctx.client.deleteResource(type, id);
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
 
@@ -1009,7 +1009,7 @@ resourcesCommand
       });
 
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
 
@@ -1312,7 +1312,7 @@ resourcesCommand
     try {
       const res = await ctx.client.getSchema();
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
 
@@ -1460,7 +1460,7 @@ resourcesCommand
         dryRun: Boolean(options.dryRun),
       });
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
 
@@ -1512,7 +1512,7 @@ resourcesCommand
     try {
       const res = await ctx.client.getStorageDoctor();
       if (!res.ok) {
-        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
+        failCommand(spinner, `${res.status} ${res.statusText}`);
         process.exit(1);
       }
 
