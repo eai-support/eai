@@ -11,7 +11,7 @@
       "config/app-config/test-swc.json",
       "config/app-config/prod-ae.json",
       "config/app-config/prod-cc.json",
-      "config/app-config/prod-gwc.json"
+      "config/app-config/prod-swc.json"
     ],
     "keys": [
       "ADMIN_EAI_GENERATED_APP_TEMPLATE_RUNTIME_COMMIT_SHA",
@@ -40,7 +40,7 @@
       "version": "v1.0.27",
       "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
     },
-    "prod-gwc": {
+    "prod-swc": {
       "version": "v1.0.27",
       "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
     }

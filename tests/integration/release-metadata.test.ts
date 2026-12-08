@@ -359,7 +359,7 @@ describe('public documentation release qualification', () => {
       cpSync(path.join(repoRoot, 'scripts/verify-platform-approved-template.cjs'), path.join(root, 'scripts/verify-platform-approved-template.cjs'));
 
       const appTemplate = { version: 'v1.0.27', commit: 'a'.repeat(40) };
-      const regions = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-gwc'];
+      const regions = ['test-ae', 'test-cc', 'test-swc', 'prod-ae', 'prod-cc', 'prod-swc'];
       writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '3.20.2' }));
       writeFileSync(path.join(root, 'resources/linked-sources.json'), JSON.stringify({ appTemplate }));
       writeFileSync(path.join(root, '.eai/platform-approved-app-template.json'), JSON.stringify({
