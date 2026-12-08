@@ -195,6 +195,55 @@ esac
     }
   });
 
+  async function withAppSettings(
+    settings: string[],
+    check: (result: Awaited<ReturnType<typeof validateRuntimeContract>>) => void,
+  ): Promise<void> {
+    const root = await createRuntimeProject();
+    try {
+      const contractPath = join(root, 'eai.runtime.json');
+      const contract = JSON.parse(await readFile(contractPath, 'utf8')) as {
+        environment: { required: string[]; optional?: string[] };
+      };
+      contract.environment.required.push('NEXT_PUBLIC_EAI_TENANT_ID');
+      contract.environment.optional = ['EAI_TENANT_MODE', 'EAI_COMPANY_SIGN_IN_ENABLED'];
+      await writeFile(contractPath, JSON.stringify(contract));
+      await writeFile(join(root, '.env.local'), `${settings.join('\n')}\n`);
+      check(await validateRuntimeContract(root));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  test.each([
+    { name: 'default fixed mode', settings: [] },
+    { name: 'explicit fixed mode, company sign-in on', settings: ['EAI_TENANT_MODE=fixed', 'EAI_COMPANY_SIGN_IN_ENABLED=true'] },
+  ])('3796-apps-sso-cli:AC-2 accepts the app settings ($name) and keeps the workspace ID required', async ({ settings }) => {
+    await withAppSettings(settings, (result) => {
+      expect(result.status).toBe('pass');
+      expect(result.summary.requiredEnv).toContain('NEXT_PUBLIC_EAI_TENANT_ID');
+      expect(result.summary.optionalEnv).toEqual(['EAI_TENANT_MODE', 'EAI_COMPANY_SIGN_IN_ENABLED']);
+    });
+  });
+
+  test('3796-apps-sso-cli:AC-2 group mode makes the workspace ID optional', async () => {
+    await withAppSettings(['EAI_TENANT_MODE=group'], (result) => {
+      expect(result.status).toBe('pass');
+      expect(result.summary.requiredEnv).not.toContain('NEXT_PUBLIC_EAI_TENANT_ID');
+      expect(result.summary.optionalEnv).toContain('NEXT_PUBLIC_EAI_TENANT_ID');
+    });
+  });
+
+  test.each([
+    { setting: 'EAI_TENANT_MODE=groups', code: 'runtime_tenant_mode_invalid' },
+    { setting: 'EAI_COMPANY_SIGN_IN_ENABLED=TRUE', code: 'runtime_company_sign_in_invalid' },
+  ])('3796-apps-sso-cli:AC-2 refuses $setting', async ({ setting, code }) => {
+    await withAppSettings([setting], (result) => {
+      expect(result.status).toBe('fail');
+      expect(result.findings).toEqual(expect.arrayContaining([expect.objectContaining({ code, severity: 'error' })]));
+    });
+  });
+
   test('fails validation when a TENANT_KEYS entry lacks a workflow id declaration', async () => {
     const root = await createRuntimeProject();
     try {

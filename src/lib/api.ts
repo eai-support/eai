@@ -662,6 +662,20 @@ export interface ProvisionEntraAppResult {
   signinCompleteness: SigninCompletenessSummary | null;
   objectId?: string;
   localSignin?: LocalSigninReceipt;
+  /** Present only when the platform reports which sign-in page the app is on. */
+  companySignIn?: boolean;
+}
+
+/** Which sign-in page the app is on, from the platform's answer, never from the request alone. */
+export function describeSigninPage(requested: boolean, result: Pick<ProvisionEntraAppResult, 'companySignIn'>): { warn: boolean; text: string } {
+  if (result.companySignIn === true) return { warn: false, text: 'Sign-in page: company sign-in (people use their organisation\'s Microsoft sign-in)' };
+  if (requested) return { warn: true, text: 'The platform did not confirm company sign-in, so the app may still use the standard EAI sign-in page. Retry with `eai provision entra --company-sign-in`.' };
+  return { warn: false, text: 'Sign-in page: standard EAI sign-in' };
+}
+
+/** Hosted deployments read the setting from the app repository's GitHub variables, which the CLI does not write. */
+export function hostedSigninSettingHint(companySignIn: boolean): string {
+  return `Hosted deployments read this from the app repository's GitHub variables; set it there too: gh variable set EAI_COMPANY_SIGN_IN_ENABLED --body ${companySignIn} --repo <owner>/<repo>`;
 }
 
 const CREDENTIAL_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -2688,6 +2702,7 @@ export class PlatformAPIClient {
     idempotent?: boolean;
     requireAppBinding?: boolean;
     localSigninBinding?: LocalSigninBinding;
+    companySignIn?: boolean;
   }): Promise<ProvisionEntraAppResult> {
     if (request.localSigninBinding !== undefined) assertLocalSigninBinding(request.localSigninBinding, request.tenantId, request.appName);
     if (request.requireAppBinding && !request.localSigninBinding) {
@@ -2701,6 +2716,7 @@ export class PlatformAPIClient {
       ...(request.existingClientId ? { existing_client_id: request.existingClientId } : {}),
       idempotent: request.idempotent ?? false,
       ...(binding ? { require_app_binding: true, localSigninBinding: binding } : {}),
+      ...(request.companySignIn ? { companySignIn: true } : {}),
     };
 
     const endpoint = `${PUBLIC_PLATFORM_PATH}/provisioning/entra-apps`;
@@ -2749,6 +2765,8 @@ export class PlatformAPIClient {
       object_id?: unknown;
       localSignin?: unknown;
       local_signin?: unknown;
+      companySignIn?: unknown;
+      company_sign_in?: unknown;
     };
     const clientId = data.clientId ?? data.client_id;
     const objectId = data.objectId ?? data.object_id;
@@ -2794,7 +2812,18 @@ export class PlatformAPIClient {
       signinCompleteness: parseSigninCompleteness(data.signinCompleteness ?? data.signin_completeness, Boolean(binding)),
       ...(typeof objectId === 'string' ? { objectId } : {}),
       ...(nativeReceipt ? { localSignin: nativeReceipt } : {}),
+      ...(typeof (data.companySignIn ?? data.company_sign_in) === 'boolean'
+        ? { companySignIn: (data.companySignIn ?? data.company_sign_in) as boolean } : {}),
     };
+  }
+
+  /** Move an app that already has sign-in to the company sign-in page or back (tenant admin of this workspace). */
+  async moveAppSigninFlow(appKey: string, companySignIn: boolean): Promise<Response> {
+    return this.publicRequest(
+      `${PUBLIC_PLATFORM_PATH}/tenants/${encodeURIComponent(this.tenantId)}/apps/${encodeURIComponent(appKey)}/signin-flow`,
+      'POST',
+      { companySignIn },
+    );
   }
 
   async rotateEntraAppSecret(request: {

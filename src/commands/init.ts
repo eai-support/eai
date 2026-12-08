@@ -55,6 +55,8 @@ import {
   isManagedPublicRequestTimeout,
   parseApiError,
   readManagedPublicResponseText,
+  describeSigninPage,
+  hostedSigninSettingHint,
   PlatformAPIClient,
   type CapabilityDecision,
   type ParsedApiError,
@@ -557,6 +559,10 @@ export const initCommand = new Command("init")
     "--tool <tool>",
     "AI tool to prepare for: codex, claude, vscode, grok, or antigravity",
   )
+  .option(
+    "--company-sign-in",
+    "Put the app on the company sign-in page, so people sign in with their organisation's Microsoft account",
+  )
   .option("--no-splash", "Skip the interactive EAI wordmark")
   .addHelpText(
     "after",
@@ -821,6 +827,9 @@ Use --no-gofer only when you need a bare app scaffold.
         initOptions.tenantHomeRegion,
         initOptions.appKey,
       );
+      if (options.companySignIn) {
+        await patchInitEnvFile(targetDir, { EAI_COMPANY_SIGN_IN_ENABLED: "true" });
+      }
       envSpinner.succeed("Generated .env.local");
     } catch (err) {
       envSpinner.fail("Failed to generate .env.local");
@@ -1010,6 +1019,7 @@ Use --no-gofer only when you need a bare app scaffold.
             initOptions.name,
             initOptions.tenantId,
             publicApiUrl,
+            Boolean(options.companySignIn),
           );
         }
       }
@@ -1033,6 +1043,7 @@ Use --no-gofer only when you need a bare app scaffold.
         `Run ${chalk.cyan("eai provision entra")} inside the project to set up Entra authentication.`,
       );
     }
+    if (options.companySignIn) out.nestedDim(hostedSigninSettingHint(true));
     out.nestedDim(`Template: ${templatePlan.displaySource}`);
     if (aiTool) {
       out.nestedInfo(`AI tool: ${CREATE_AI_TOOL_LABELS[aiTool]}. Run \`eai start\` in the project to open your AI workspace.`);
@@ -1065,6 +1076,7 @@ export interface CreateCommandOptions {
   templateVersion?: string;
   tool?: string;
   splash?: boolean;
+  companySignIn?: boolean;
 }
 
 interface CreateOnboardingAnswers {
@@ -1141,6 +1153,10 @@ export const createCommand = new Command("create")
   .option(
     "--tool <tool>",
     "AI tool to prepare for: codex, claude, vscode, grok, or antigravity",
+  )
+  .option(
+    "--company-sign-in",
+    "Put the app on the company sign-in page, so people sign in with their organisation's Microsoft account",
   )
   .option("--no-splash", "Skip the interactive EAI wordmark")
   .addHelpText(
@@ -1294,6 +1310,7 @@ export function buildForwardedInitArgs(
   if (options.parentTenant) args.push("--parent-tenant", options.parentTenant);
   if (options.childTenant) args.push("--child-tenant", options.childTenant);
   if (options.createChildTenant) args.push("--create-child-tenant");
+  if (options.companySignIn) args.push("--company-sign-in");
   if (answers?.useCurrentDirectory || options.currentDir) {
     args.push("--current-dir");
   }
@@ -1584,6 +1601,7 @@ async function provisionEntraInline(
   appName: string,
   tenantId: string,
   publicApiUrl: string,
+  companySignIn: boolean,
 ): Promise<boolean> {
   const spinner = startEaiStep("Provisioning Entra app registration...");
   try {
@@ -1595,7 +1613,9 @@ async function provisionEntraInline(
       appName,
       redirectUris: [`${authSiteUrl}/api/auth/callback/microsoft-entra-id`],
       idempotent: true,
+      companySignIn,
     });
+    const signinPage = describeSigninPage(companySignIn, result);
 
     if (
       result.tenantAuthorization?.warning ||
@@ -1627,6 +1647,8 @@ async function provisionEntraInline(
       out.warn(
         "The client secret has been written to .env.local and cannot be retrieved again.",
       );
+      if (signinPage.warn) out.warn(signinPage.text);
+      else out.nestedInfo(signinPage.text);
       return true;
     }
 
@@ -1649,6 +1671,8 @@ async function provisionEntraInline(
           "An existing registration was found. Run `eai env pull --include-secrets` if ENTRA_CLIENT_SECRET is missing locally.",
         );
       }
+      if (signinPage.warn) out.warn(signinPage.text);
+      else out.nestedInfo(signinPage.text);
       return true;
     }
 

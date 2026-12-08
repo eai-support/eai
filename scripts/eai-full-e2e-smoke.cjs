@@ -624,6 +624,7 @@ const OPTION_DECISIONS = {
     '--description': 'Guided eai create collects the business description and forwards it to the non-interactive init path; release smoke uses the default description.',
     '--app-key': 'Live smoke scaffolds only the exact app explicitly created by this run in the fresh child.',
     '--no-install': 'Dependency installation is covered by init integration tests; release smoke keeps the generated workspace setup bounded and uses the default install behavior.',
+    '--company-sign-in': 'Company sign-in choice is covered by init and provision integration tests; live smoke keeps the standard sign-in page so it needs no customer directory.',
   },
   'eai create': {
     '--from': 'Template source override is covered by the underlying init command; guided release smoke uses help only to avoid cloning or browser auth.',
@@ -642,6 +643,7 @@ const OPTION_DECISIONS = {
     '--app-key': 'Existing-app binding is forwarded to init and covered by the create argument contract; guided release smoke keeps the default create-new-app path to avoid changing tenant state.',
     '--no-splash': 'Interactive branding opt-out; smoke runs remain non-interactive and do not require the terminal wordmark.',
     '--no-install': 'Dependency installation is covered by init integration tests; guided release smoke uses help only to avoid cloning or browser auth.',
+    '--company-sign-in': 'Forwarded to init and covered by the create argument contract; guided release smoke uses help only to avoid cloning or browser auth.',
   },
   'eai dev': {
     '--turbo': 'Default dev server mode; release smoke documents it but does not start a long-running server.',
@@ -780,6 +782,8 @@ const OPTION_DECISIONS = {
     '--deauthorize': 'Mandatory finally cleanup for the optional Entra lane; it cannot be disabled.',
     '--client-id': 'Cleanup can target the smoke-created client id read back from .env.local.',
     '--keep-registration': 'Support/diagnostic mode; smoke deletes registrations so app cleanup is complete.',
+    '--company-sign-in': 'Company sign-in page choice is covered by provision integration tests; the optional live lane keeps the standard page so it needs no customer directory.',
+    '--no-company-sign-in': 'Moving an app back to the standard page is covered by provision integration tests; the optional live lane never moves its app.',
   },
   'eai provision resourceapi-refresh': {
     '--no-verify': 'Negative verification bypass; not used because smoke should verify the storage status.',

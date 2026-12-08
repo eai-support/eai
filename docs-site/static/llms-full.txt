@@ -527,6 +527,7 @@ Options:
   --app-key <key>                             Bind the local project to an existing app instead of creating a new app
   --template-version <tag>                    Scaffold from a specific published app-template release (for example v1.2.0)
   --tool <tool>                               AI tool to prepare for: codex, claude, vscode, grok, or antigravity
+  --company-sign-in                           Put the app on the company sign-in page, so people sign in with their organisation's Microsoft account
   --no-splash                                 Skip the interactive EAI wordmark
   -h, --help                                  display help for command
 
