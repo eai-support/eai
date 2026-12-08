@@ -267,8 +267,8 @@ describe('managed local source snapshot', () => {
 
   test('accepts untouched evidence tests from a staged non-bundled template but rejects local edits (#3799)', async () => {
     const path = 'tests/source-unknown-deployment-evidence.test.mjs';
-    const stagedCommit = '6feeb3907327675ae6b431ffa74f4b43d81807cb';
-    const stagedTest = 'test("staged v1.0.30 workflow layout", () => {});\n';
+    const stagedCommit = bundledTemplateCommit === 'c'.repeat(40) ? 'd'.repeat(40) : 'c'.repeat(40);
+    const stagedTest = 'test("staged non-bundled workflow layout", () => {});\n';
     const root = await project({ commit: stagedCommit, extraFiles: { [path]: stagedTest } });
 
     await put(root, 'src/app/page.tsx', 'export default function Page() { return "app edit"; }');
@@ -276,7 +276,13 @@ describe('managed local source snapshot', () => {
     expect(bundle.templateCommitSha).toBe(stagedCommit);
     expect(bundle.files.map(file => file.path)).toContain(path);
 
+    await exec('git', ['update-index', '--assume-unchanged', '--', path], { cwd: root });
     await put(root, path, 'test("tampered staged test", () => {});\n');
+    await expect(buildCliManagedSourceBundle(root)).rejects.toMatchObject({
+      code: 'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
+      message: expect.stringContaining(path),
+    });
+    await exec('git', ['update-index', '--no-assume-unchanged', '--', path], { cwd: root });
     await expect(buildCliManagedSourceBundle(root)).rejects.toMatchObject({
       code: 'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
       message: expect.stringContaining(path),

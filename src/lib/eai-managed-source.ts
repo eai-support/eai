@@ -470,8 +470,10 @@ export async function buildCliManagedSourceBundle(
   const paths = inventory.filter(path => isManagedAppSourcePath(path));
   if (paths.length < 1 || paths.length > CLI_MANAGED_SOURCE_LIMITS.maxFiles) throw new ManagedSourceError('SOURCE_FILE_COUNT_LIMIT', 'EAI-maintained source requires 1 to 500 app-owned files.');
   const { indexedModes, indexSnapshot } = await inspectSourceGit(rootBinding, paths, approvedIgnoredPaths);
+  let verifiedEvidenceTest: Awaited<ReturnType<typeof readBoundedSourceFile>> | undefined;
   if (paths.includes(EVIDENCE_TEST_PATH)) {
     const localTest = await readBoundedSourceFile(root, EVIDENCE_TEST_PATH, rootBinding);
+    verifiedEvidenceTest = localTest;
     const canonicalTest = await readFile(join(canonicalManagedDeployResourceRoot(), EVIDENCE_TEST_PATH));
     // INVARIANT: During staged rollouts, an environment (e.g. TEST) may pin a reviewed template
     // ahead of PROD and the CLI's bundled template (#3639/#3799). Enforce the bundled digest
@@ -479,12 +481,23 @@ export async function buildCliManagedSourceBundle(
     // scaffold baseline for staged-template projects so server review verifies the target contract.
     const bundledCommit = bundledTemplateCommitSha();
     const matchesBundledCanonical = digest(localTest.bytes) === digest(canonicalTest);
-    const matchesUntouchedStagedBaseline =
-      !templateChanged
+    let matchesUntouchedStagedBaseline = false;
+    if (
+      !matchesBundledCanonical
+      && !templateChanged
       && Boolean(bundledCommit)
       && templateCommitSha !== bundledCommit
       && baseline.has(EVIDENCE_TEST_PATH)
-      && !changes.has(EVIDENCE_TEST_PATH);
+      && !changes.has(EVIDENCE_TEST_PATH)
+    ) {
+      try {
+        const baselineTest = await git(['show', `${initialCommit}:${EVIDENCE_TEST_PATH}`]);
+        matchesUntouchedStagedBaseline =
+          localTest.bytes.toString('utf8').replace(/\r\n/g, '\n') === baselineTest.replace(/\r\n/g, '\n');
+      } catch {
+        matchesUntouchedStagedBaseline = false;
+      }
+    }
     if (!matchesBundledCanonical && !matchesUntouchedStagedBaseline) {
       throw new ManagedSourceError(
         'MANAGED_SOURCE_EVIDENCE_TEST_STALE',
@@ -499,7 +512,9 @@ export async function buildCliManagedSourceBundle(
     const batch = paths.slice(offset, offset + 8);
     const loaded = await Promise.all(batch.map(async path => {
       if (isCredentialPath(path)) throw new ManagedSourceError('SOURCE_CREDENTIAL_DETECTED', `Remove the credential file ${path} from app source before publishing.`);
-      const { bytes, mode, identity } = await readBoundedSourceFile(root, path, rootBinding);
+      const { bytes, mode, identity } = path === EVIDENCE_TEST_PATH && verifiedEvidenceTest
+        ? verifiedEvidenceTest
+        : await readBoundedSourceFile(root, path, rootBinding);
       identities.set(path, identity);
       return { path, type: 'file' as const, mode: indexedModes.get(path) ?? mode, size: bytes.length, sha256: digest(bytes), contentBase64: bytes.toString('base64') };
     }));
