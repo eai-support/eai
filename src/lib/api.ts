@@ -480,6 +480,15 @@ export interface CliCustomerCommitRequest {
   customerAuthorization: { kind: 'authenticated-exact-commit'; pullRequestNumber: number; mergedCommitSha: string };
 }
 
+/** Request to close a deploying operation whose post-merge deployment workflow failed. */
+export interface CliManagedDeploymentWorkflowFailureRequest {
+  schemaVersion: 'eai.cli_managed_deployment_workflow_failure_request.v1';
+  targetTenantId: string;
+  environment: 'preview' | 'dev' | 'test' | 'prod';
+  githubLinkSessionId: string;
+  workflowRunId?: number;
+}
+
 /** Exact source operation; callers must not substitute the latest deployment. */
 export interface SourceUnknownOperationResponse {
   tenantId: string;
@@ -2354,6 +2363,28 @@ export class PlatformAPIClient {
       `${this.cliManagedSourcePath(tenantId, appKey, operationId)}/operations/${encodeURIComponent(operationId)}?targetTenantId=${encodeURIComponent(targetTenantId)}&environment=${encodeURIComponent(environment)}`,
       'GET',
       undefined, { timeoutMs },
+    );
+  }
+
+  /** Record a verified post-merge deployment workflow failure so the next publish can proceed. */
+  async recoverCliManagedDeploymentWorkflowFailure(
+    tenantId: string,
+    appKey: string,
+    operationId: string,
+    data: CliManagedDeploymentWorkflowFailureRequest,
+    timeoutMs?: number,
+  ): Promise<Response> {
+    if (!isManagedScopeIdentifier(data.targetTenantId)) {
+      throw new Error('Managed source target must be a safe path identifier.');
+    }
+    if (data.environment !== 'preview' && data.environment !== 'dev' && data.environment !== 'test' && data.environment !== 'prod') {
+      throw new Error('Managed source environment must be preview, dev, test, or prod.');
+    }
+    return this.managedPublicRequest(
+      `${this.cliManagedSourcePath(tenantId, appKey, operationId)}/operations/${encodeURIComponent(operationId)}/deployment-workflow-failure`,
+      'POST',
+      data,
+      { timeoutMs, ceilingMs: MANAGED_SOURCE_UPLOAD_TIMEOUT_MS },
     );
   }
 

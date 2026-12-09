@@ -193,6 +193,8 @@ const EAI_MANAGED_DEPLOY_FLAGS = [
   '--resume',
   '--retry',
   '--recover-failed-review',
+  '--recover-failed-deploy',
+  '--workflow-run-id',
   '--wait',
   '--no-wait',
   '--timeout',

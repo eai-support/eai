@@ -80,6 +80,8 @@ export interface ValidatedManagedDeployInput {
   resumeOperationId?: string;
   retryOperationId?: string;
   recoverReviewOperationId?: string;
+  recoverDeployOperationId?: string;
+  workflowRunId?: number;
 }
 
 export function validateManagedSourceRepositoryChoice(
@@ -91,6 +93,34 @@ export function validateManagedSourceRepositoryChoice(
       "SOURCE_CHOICE_CONFLICT",
       "EAI derives the maintained repository, branch and merged commit.",
       "Omit --repo, --installation-id, --branch and --commit for EAI-maintained local source.",
+    );
+  }
+}
+
+function validateRecoveryOperationOption(
+  flag: "--recover-failed-review" | "--recover-failed-deploy",
+  operationId: string,
+  options: ManagedDeployOptions,
+): void {
+  if (!/^cli-managed-[a-f0-9]{32}$/.test(operationId)) {
+    fail(
+      "SOURCE_OPERATION_ID_INVALID",
+      `${flag} needs an exact ${flag === "--recover-failed-review" ? "EAI-maintained" : "CLI-managed"} operation ID.`,
+      "Use the cli-managed-... operation ID returned by the earlier publish.",
+    );
+  }
+  if (
+    options.source !== undefined ||
+    options.repo !== undefined ||
+    options.githubLinkSession !== undefined ||
+    options.installationId !== undefined ||
+    options.commit !== undefined ||
+    options.branch !== "main"
+  ) {
+    fail(
+      "RECOVERY_OPTION_CONFLICT",
+      `${flag} uses the source recorded by the exact operation.`,
+      `Omit --source, --repo, --github-link-session, --installation-id, --branch and --commit when recovering a failed ${flag === "--recover-failed-review" ? "review" : "deployment"}.`,
     );
   }
 }
@@ -128,30 +158,37 @@ export function validateManagedDeployInput(
       "Recover the failed review first, then publish again without an operation ID.",
     );
   }
-  if (
-    options.recoverFailedReview !== undefined &&
-    !/^cli-managed-[a-f0-9]{32}$/.test(options.recoverFailedReview)
-  ) {
+  if (options.recoverFailedDeploy !== undefined && (options.resume || options.retry || options.recoverFailedReview !== undefined)) {
     fail(
-      "SOURCE_OPERATION_ID_INVALID",
-      "--recover-failed-review needs an exact EAI-maintained operation ID.",
-      "Use the cli-managed-... operation ID returned by the earlier publish.",
+      "DEPLOY_MODE_CONFLICT",
+      "--recover-failed-deploy cannot be combined with --resume, --retry, or --recover-failed-review.",
+      "Recover the failed deployment first, then publish again without an operation ID.",
     );
   }
-  if (
-    options.recoverFailedReview !== undefined &&
-    (options.source !== undefined ||
-      options.repo !== undefined ||
-      options.githubLinkSession !== undefined ||
-      options.installationId !== undefined ||
-      options.commit !== undefined ||
-      options.branch !== "main")
-  ) {
+  if (options.recoverFailedReview !== undefined) {
+    validateRecoveryOperationOption("--recover-failed-review", options.recoverFailedReview, options);
+  }
+  if (options.recoverFailedDeploy !== undefined) {
+    validateRecoveryOperationOption("--recover-failed-deploy", options.recoverFailedDeploy, options);
+  }
+  if (options.workflowRunId !== undefined && options.recoverFailedDeploy === undefined) {
     fail(
       "RECOVERY_OPTION_CONFLICT",
-      "--recover-failed-review uses the source recorded by the exact operation.",
-      "Omit --source, --repo, --github-link-session, --installation-id, --branch and --commit when recovering a failed review.",
+      "--workflow-run-id can only be used with --recover-failed-deploy.",
+      "Pass --recover-failed-deploy <operation-id> with --workflow-run-id, or omit --workflow-run-id.",
     );
+  }
+  let workflowRunId: number | undefined;
+  if (options.workflowRunId !== undefined) {
+    const parsedRunId = /^[1-9][0-9]*$/.test(options.workflowRunId) ? Number(options.workflowRunId) : Number.NaN;
+    if (!Number.isSafeInteger(parsedRunId) || parsedRunId < 1) {
+      fail(
+        "WORKFLOW_RUN_ID_INVALID",
+        "--workflow-run-id must be a positive integer GitHub Actions workflow run ID.",
+        "Pass the numeric run ID from the failed GitHub Actions deployment workflow, or omit --workflow-run-id for EAI-maintained apps.",
+      );
+    }
+    workflowRunId = parsedRunId;
   }
   let resumeOperationId: string | undefined;
   let retryOperationId: string | undefined;
@@ -180,7 +217,7 @@ export function validateManagedDeployInput(
     );
   }
   if (options.allowIgnoredFile?.length &&
-    (options.source !== "eai-managed" || options.resume !== undefined || options.recoverFailedReview !== undefined)) {
+    (options.source !== "eai-managed" || options.resume !== undefined || options.recoverFailedReview !== undefined || options.recoverFailedDeploy !== undefined)) {
     fail(
       "SOURCE_CHOICE_CONFLICT",
       "--allow-ignored-file applies to EAI-maintained source publication and upload retries.",
@@ -250,5 +287,7 @@ export function validateManagedDeployInput(
     resumeOperationId,
     retryOperationId,
     recoverReviewOperationId: options.recoverFailedReview,
+    recoverDeployOperationId: options.recoverFailedDeploy,
+    workflowRunId,
   };
 }
