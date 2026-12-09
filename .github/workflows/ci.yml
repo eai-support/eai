@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -11,9 +12,14 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     name: CLI Checks (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,10 +35,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: npm
@@ -53,21 +61,60 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm run test
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+        run: |
+          DELTA_ARGS=$(node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          const ev = process.env.GITHUB_EVENT_NAME || '';
+          const base = (process.env.PR_BASE_SHA || '').trim();
+          const forceFull = ['1', 'true', 'yes', 'on'].includes((process.env.EAI_FORCE_FULL_CI || '').toLowerCase());
+          let labels = [];
+          try { labels = JSON.parse(process.env.PR_LABELS_JSON || '[]') || []; } catch {}
+          const hasFull = labels.some((l) => String(typeof l === 'string' ? l : l?.name || '').trim().toLowerCase() === 'ci:full');
+          if (ev !== 'pull_request' || forceFull || hasFull || !/^[0-9a-f]{40}$/i.test(base)) {
+            process.exit(0);
+          }
+          try {
+            execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
+            const changed = execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' })
+              .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+            const fallback = changed.some((f) => {
+              const lower = f.toLowerCase();
+              return ['package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts'].includes(lower) ||
+                lower.startsWith('eslint.config.') || lower.startsWith('.github/workflows/') ||
+                lower.startsWith('.eai/') || lower.startsWith('specs/') || lower.startsWith('scripts/') ||
+                lower.startsWith('resources/') || lower.startsWith('docs-site/');
+            });
+            if (!fallback) process.stdout.write(`--changed ${base} --passWithNoTests`);
+          } catch {}
+          NODE
+          )
+          if [ -n "$DELTA_ARGS" ]; then
+            echo "Running delta Vitest ($DELTA_ARGS)"
+            # shellcheck disable=SC2086
+            npm run test -- $DELTA_ARGS
+          else
+            npm run test
+          fi
 
       - name: Verify API reference routes match code
         run: npm run docs:verify-api
 
   eai-cli-tests:
     name: ci/eai-cli-tests
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: npm
@@ -107,7 +154,7 @@ jobs:
           NODE
 
       - name: Upload EAI CLI test results
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: always()
         with:
           name: eai-cli-test-results

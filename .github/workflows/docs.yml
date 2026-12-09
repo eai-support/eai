@@ -3,6 +3,7 @@ name: Deploy Docs
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".tech-docs/**"
       - "docs-site/**"
@@ -52,32 +53,139 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     name: Validate Docs
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Compute docs pass-receipt tree digest
+        id: pass-digest
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const jobId = 'docs-validate';
+          const paths = [
+            'package.json',
+            '.tech-docs',
+            'docs-site',
+            'scripts/generate-release-docs.cjs',
+            'scripts/generate-registry.cjs',
+            'scripts/generate-llms-full.cjs',
+            'scripts/generate-docs-experience-assets.cjs',
+            'scripts/verify-docs-experience-assets.cjs',
+            'scripts/verify-docs-publication.cjs',
+            'scripts/lib/gofer-bundle-identity.cjs',
+            '.github/workflows/docs.yml',
+          ];
+          const treeBytes = execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD', '--', ...paths], { maxBuffer: 16 * 1024 * 1024 });
+          const hasher = createHash('sha256');
+          hasher.update(`${jobId}\0node-24\0${paths.join('\0')}\0`);
+          hasher.update(treeBytes);
+          const digest = hasher.digest('hex');
+
+          const ev = process.env.EVENT_NAME || '';
+          const forceFull = ['1', 'true', 'yes', 'on'].includes((process.env.EAI_FORCE_FULL_CI || '').toLowerCase());
+          let labels = [];
+          try { labels = JSON.parse(process.env.PR_LABELS_JSON || '[]') || []; } catch {}
+          const hasFull = labels.some((l) => String(typeof l === 'string' ? l : l?.name || '').trim().toLowerCase() === 'ci:full');
+          let bypass = ev !== 'pull_request' || forceFull || hasFull || treeBytes.length === 0;
+          if (!bypass) {
+            const base = (process.env.PR_BASE_SHA || '').trim();
+            try {
+              execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
+              const changed = execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' })
+                .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+              if (changed.some((f) => f.toLowerCase().startsWith('specs/'))) bypass = true;
+            } catch {
+              bypass = true;
+            }
+          }
+          const receiptPath = join(process.env.RUNNER_TEMP_DIR, 'eai-pass-receipts', `${jobId}-${digest}.json`).replace(/\\/g, '/');
+          appendFileSync(process.env.GITHUB_OUTPUT, [
+            `job_id=${jobId}`,
+            `digest=${digest}`,
+            `cache_key=eai-pass-receipt-${jobId}-${digest}`,
+            `receipt_path=${receiptPath}`,
+            `bypass=${bypass ? 'true' : 'false'}`,
+          ].join('\n') + '\n');
+          NODE
+
+      - name: Restore docs pass receipt
+        id: pass-cache
+        if: steps.pass-digest.outputs.bypass != 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ steps.pass-digest.outputs.receipt_path }}
+          key: ${{ steps.pass-digest.outputs.cache_key }}
+
+      - name: Verify docs pass receipt
+        id: pass-verify
+        if: steps.pass-digest.outputs.bypass != 'true' && steps.pass-cache.outputs.cache-hit == 'true'
+        env:
+          JOB_ID: ${{ steps.pass-digest.outputs.job_id }}
+          EXPECTED_DIGEST: ${{ steps.pass-digest.outputs.digest }}
+          RECEIPT_PATH: ${{ steps.pass-digest.outputs.receipt_path }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          let verified = false;
+          try {
+            const data = JSON.parse(readFileSync(process.env.RECEIPT_PATH, 'utf8'));
+            verified = data.schema === 'eai.pass_receipt.v1' &&
+              data.job === process.env.JOB_ID &&
+              data.digest === process.env.EXPECTED_DIGEST &&
+              data.status === 'passed';
+          } catch {}
+          appendFileSync(process.env.GITHUB_OUTPUT, `verified=${verified ? 'true' : 'false'}\n`);
+          NODE
+
+      - name: Skip docs validation via verified pass receipt
+        if: steps.pass-verify.outputs.verified == 'true'
+        env:
+          RECEIPT_DIGEST: ${{ steps.pass-digest.outputs.digest }}
+        run: echo "Verified docs pass receipt (digest ${RECEIPT_DIGEST}); skipping."
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        if: steps.pass-verify.outputs.verified != 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: docs-site/package-lock.json
 
       - name: Verify generated documentation experience assets
+        if: steps.pass-verify.outputs.verified != 'true'
         run: |
           npm run docs:experience-assets:check
           npm run docs:experience-assets:verify
 
       - name: Install docs-site dependencies
+        if: steps.pass-verify.outputs.verified != 'true'
         run: cd docs-site && npm ci
 
       - name: Build Docusaurus docs site
+        if: steps.pass-verify.outputs.verified != 'true'
         env:
           EAI_DOCS_ASSISTANT_API_URL: https://www.enterpriseaigroup.com/api/chat
           EAI_DOCS_EXPECTED_ASSISTANT_API_URL: https://www.enterpriseaigroup.com/api/chat
@@ -88,15 +196,45 @@ jobs:
           npm run test:assistant:bundle
 
       - name: Verify Docs assistant source and generated bundle
+        if: steps.pass-verify.outputs.verified != 'true'
         run: cd docs-site && npm run test:assistant
 
       - name: Verify required public assets
+        if: steps.pass-verify.outputs.verified != 'true'
         run: |
           test -f docs-site/build/index.html
           test -f docs-site/build/docs/start-here.html
           test -f docs-site/build/docs/api-reference.html
           test -f docs-site/build/docs-search-index.json
           test -f docs-site/build/docs-capabilities.json
+
+      - name: Write docs pass receipt
+        if: steps.pass-digest.outputs.bypass != 'true' && steps.pass-verify.outputs.verified != 'true' && success()
+        env:
+          JOB_ID: ${{ steps.pass-digest.outputs.job_id }}
+          DIGEST: ${{ steps.pass-digest.outputs.digest }}
+          RECEIPT_PATH: ${{ steps.pass-digest.outputs.receipt_path }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          import { dirname } from 'node:path';
+          const path = process.env.RECEIPT_PATH;
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, JSON.stringify({
+            schema: 'eai.pass_receipt.v1',
+            job: process.env.JOB_ID,
+            digest: process.env.DIGEST,
+            head_sha: process.env.GITHUB_SHA || '',
+            status: 'passed',
+          }, null, 2) + '\n');
+          NODE
+
+      - name: Save docs pass receipt
+        if: steps.pass-digest.outputs.bypass != 'true' && steps.pass-verify.outputs.verified != 'true' && success()
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ steps.pass-digest.outputs.receipt_path }}
+          key: ${{ steps.pass-digest.outputs.cache_key }}
 
   publication:
     name: Verify canonical package publication
@@ -106,9 +244,9 @@ jobs:
       allowed: ${{ steps.publication.outputs.allowed }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
       - name: Require matching published canonical archive
@@ -142,10 +280,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: npm
@@ -189,14 +327,14 @@ jobs:
           done
 
       - name: Configure Pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: docs-site/build
 
       - name: Deploy to GitHub Pages
         id: deployment
         if: ${{ inputs.publish_github_pages && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) }}
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

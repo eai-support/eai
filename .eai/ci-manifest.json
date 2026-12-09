@@ -1,0 +1,68 @@
+{
+  "schema": "eai.ci_manifest.v1",
+  "full_fallback_globs": [
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "vitest.config.ts",
+    "eslint.config.*",
+    ".github/workflows/**",
+    ".eai/**",
+    "specs/**",
+    "scripts/**",
+    "resources/**",
+    "docs-site/**"
+  ],
+  "checks": [
+    {
+      "id": "lint",
+      "kind": "command",
+      "description": "ESLint verification on src/",
+      "cmd": [
+        "npm",
+        "run",
+        "lint"
+      ]
+    },
+    {
+      "id": "public-hygiene",
+      "kind": "command",
+      "description": "Public documentation and hygiene verification",
+      "cmd": [
+        "npm",
+        "run",
+        "security:public-hygiene"
+      ]
+    },
+    {
+      "id": "typecheck",
+      "kind": "command",
+      "description": "TypeScript typecheck",
+      "cmd": [
+        "npm",
+        "run",
+        "typecheck"
+      ]
+    },
+    {
+      "id": "docs-verify-api",
+      "kind": "command",
+      "description": "Verify API reference routes match code",
+      "cmd": [
+        "npm",
+        "run",
+        "docs:verify-api"
+      ]
+    },
+    {
+      "id": "unit-tests",
+      "kind": "vitest",
+      "description": "Vitest suite (supports --changed in PR/local delta mode)",
+      "cmd": [
+        "npm",
+        "run",
+        "test"
+      ]
+    }
+  ]
+}
