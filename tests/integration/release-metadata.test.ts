@@ -282,10 +282,12 @@ describe('public documentation release qualification', () => {
       expect(() => publication.verifyPreparedSource(root)).toThrow();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
-  test('Docs validation remains unconditional and every publication path requires the real proof', () => {
+  test('Docs validation skips only draft PRs and every publication path requires the real proof', () => {
     const docs = readFileSync(path.join(repoRoot, '.github/workflows/docs.yml'), 'utf8');
     const validate = docs.split('\n  validate:\n')[1].split('\n  publication:\n')[0];
-    expect(validate).not.toContain('\n    if:');
+    expect(validate).toContain("if: github.event_name != 'pull_request' || !github.event.pull_request.draft");
+    expect(validate).not.toContain('needs.publication');
+    expect(validate).not.toContain('publish_github_pages');
     expect(docs).toContain('if node scripts/verify-docs-publication.cjs; then');
     expect(docs).toContain('needs: [validate, publication]');
     expect(docs).toContain("if: needs.publication.outputs.allowed == 'true'");
