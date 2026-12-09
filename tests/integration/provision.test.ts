@@ -1138,15 +1138,19 @@ describe('eai provision entra', () => {
     });
 
     test.each([
-      [{ signinFlow: 'Apps-Company-SSO' }, true],
-      [{ signinFlow: 'Login', signinFlowNote: 'This app stays on the Login sign-in flow.' }, false],
+      [{ signinFlow: 'Apps-Company-SSO', ...SIGNIN_READY }, true],
+      [{ signinFlow: 'Apps-Company-SSO', signin_completeness: { ...SIGNIN_READY.signin_completeness, signin_flow_bound: false } }, false],
+      [{ signinFlow: 'Login', signinFlowNote: 'This app stays on the Login sign-in flow.', ...SIGNIN_READY }, false],
     ])('3796-cli-signin-receipt:AC-1 the platform answer %j confirms company sign-in: %s', { timeout: 10000 }, async (answer, confirmed) => {
       mockProvision(answer);
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
 
-      await provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' });
+      // A failed bind ends in the existing "wiring incomplete" exit; the page report comes first.
+      await provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' }).catch(() => {});
 
+      expect(exit.mock.calls.length > 0).toBe(answer.signin_completeness.signin_flow_bound === false);
       const output = joinedConsoleOutput(log, warn);
       expect(output.includes('Sign-in page: company sign-in')).toBe(confirmed);
       expect(output.includes('did not confirm company sign-in')).toBe(!confirmed);

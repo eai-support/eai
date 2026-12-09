@@ -2828,6 +2828,7 @@ export class PlatformAPIClient {
       });
     }
 
+    const signinCompleteness = parseSigninCompleteness(data.signinCompleteness ?? data.signin_completeness, Boolean(binding));
     return {
       appName: readStringField(data as Record<string, unknown>, 'appName', 'app_name'),
       clientId,
@@ -2840,14 +2841,15 @@ export class PlatformAPIClient {
         ? (data.tenantId ?? data.tenant_id) as string
         : null,
       tenantAuthorization: parseTenantAuthorization(data.tenantAuthorization ?? data.tenant_authorization),
-      signinCompleteness: parseSigninCompleteness(data.signinCompleteness ?? data.signin_completeness, Boolean(binding)),
+      signinCompleteness,
       ...(typeof objectId === 'string' ? { objectId } : {}),
       ...(nativeReceipt ? { localSignin: nativeReceipt } : {}),
       ...(typeof (data.companySignIn ?? data.company_sign_in) === 'boolean'
         ? { companySignIn: (data.companySignIn ?? data.company_sign_in) as boolean }
-        // PublicAPI names the app's flow and adds a note only when a company sign-in request left the app elsewhere.
+        // PublicAPI names the requested flow, adding a note when the app stayed elsewhere; only a reported bind confirms it.
         : request.companySignIn && readStringField(data as Record<string, unknown>, 'signinFlow', 'signin_flow')
-          ? { companySignIn: !readStringField(data as Record<string, unknown>, 'signinFlowNote', 'signin_flow_note') }
+          ? { companySignIn: !readStringField(data as Record<string, unknown>, 'signinFlowNote', 'signin_flow_note')
+              && signinCompleteness?.signinFlowBound === true }
           : {}),
     };
   }
