@@ -2844,7 +2844,11 @@ export class PlatformAPIClient {
       ...(typeof objectId === 'string' ? { objectId } : {}),
       ...(nativeReceipt ? { localSignin: nativeReceipt } : {}),
       ...(typeof (data.companySignIn ?? data.company_sign_in) === 'boolean'
-        ? { companySignIn: (data.companySignIn ?? data.company_sign_in) as boolean } : {}),
+        ? { companySignIn: (data.companySignIn ?? data.company_sign_in) as boolean }
+        // PublicAPI names the app's flow and adds a note only when a company sign-in request left the app elsewhere.
+        : request.companySignIn && readStringField(data as Record<string, unknown>, 'signinFlow', 'signin_flow')
+          ? { companySignIn: !readStringField(data as Record<string, unknown>, 'signinFlowNote', 'signin_flow_note') }
+          : {}),
     };
   }
 

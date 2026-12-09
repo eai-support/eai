@@ -457,6 +457,26 @@ describe('eai provision entra', () => {
     expect(await readFile(join(env.dir, '.env.local'), 'utf8')).not.toContain('ENTRA_CLIENT_SECRET=');
   });
 
+  test('3796-cli-signin-receipt:AC-2 a credential call that failed before the platform began issuing can be retried without a reissue flag', async () => {
+    await setupScopedProject(); mockScopedAccess();
+    let issued = 0;
+    mockServer.server.use(
+      http.post(`${API_BASE}/v4/platform/provisioning/entra-apps`, () => HttpResponse.json(nativeProvisionResponse())),
+      http.post(`${API_BASE}/v4/platform/provisioning/entra-apps/app-client/rotate-secret`, async ({ request }) => {
+        expect(await request.json()).toEqual({ tenant_id: 'runtime', app_name: 'my-app', localSigninBinding, reissue: false });
+        if (++issued === 1) return HttpResponse.json({ error: 'EXTERNAL_SERVICE_ERROR' }, { status: 502 });
+        return HttpResponse.json(nativeCredentialResponse());
+      }),
+    );
+    vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('process.exit called'); }) as never);
+    vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(provisionCommand.parseAsync([...scopedArgs, '--create-local-secret'], { from: 'user' })).rejects.toThrow('process.exit called');
+    expect(JSON.parse(await readFile(join(env.dir, '.env.credential.local'), 'utf8')).phase).toBe('pending');
+    await provisionCommand.parseAsync([...scopedArgs, '--create-local-secret'], { from: 'user' });
+    expect(issued).toBe(2);
+    expect(await readFile(join(env.dir, '.env.local'), 'utf8')).toContain('ENTRA_CLIENT_SECRET=<fixture-native-secret>');
+  });
+
   test('an explicit retry after a positively rejected first issue uses no invented expected key', async () => {
     await setupScopedProject(); mockScopedAccess();
     let issued = 0;
@@ -1115,6 +1135,21 @@ describe('eai provision entra', () => {
       const output = joinedConsoleOutput(log, warn);
       expect(output).toContain('did not confirm company sign-in');
       expect(output).not.toContain('Sign-in page: company sign-in');
+    });
+
+    test.each([
+      [{ signinFlow: 'Apps-Company-SSO' }, true],
+      [{ signinFlow: 'Login', signinFlowNote: 'This app stays on the Login sign-in flow.' }, false],
+    ])('3796-cli-signin-receipt:AC-1 the platform answer %j confirms company sign-in: %s', { timeout: 10000 }, async (answer, confirmed) => {
+      mockProvision(answer);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await provisionCommand.parseAsync(['entra', '--company-sign-in'], { from: 'user' });
+
+      const output = joinedConsoleOutput(log, warn);
+      expect(output.includes('Sign-in page: company sign-in')).toBe(confirmed);
+      expect(output.includes('did not confirm company sign-in')).toBe(!confirmed);
     });
 
     test('3796-apps-sso-cli:AC-1 without the flag the request is unchanged and the standard page is reported', { timeout: 10000 }, async () => {
