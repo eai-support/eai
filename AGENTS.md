@@ -74,4 +74,6 @@ TypeScript (strict, ESM), Node, Commander.js, npm, Vitest. Do not use the worksp
   PROD `ae` and `cc`, and the protected Sweden publication for PROD `swc`. Record the verified approvals in `.eai/platform-approved-app-template.json`.
   Run `node scripts/verify-platform-approved-template.cjs` to check the release evidence.
 - Core release flow: `enterpriseaigroup/eai-stack` `docs/interim-cicd-runbook.md`. This repo's release workflow keeps its own style.
+- **Pre-PR Local CI & Review**: Run `./gas ci eai-cli` offline plus local `eai-code-review` and `eai_local_review.py record` before PR creation via `./gas pr create`.
+- **EAI Lab Applicability**: Use `eai-lab` (`--suite cli` on private Lab) for signed-in CLI fixture/PublicAPI lifecycle changes; skip `eai-lab` for isolated CLI unit/help/docs/lint edits (use `./gas ci eai-cli`).
 - `CLAUDE.md` is a symlink to this file; edit only `AGENTS.md`.
