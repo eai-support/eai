@@ -128,6 +128,8 @@ export async function createLocalAppCredential(options: {
   expectedEnv?: Record<string, string>;
   reissue: boolean;
   currentCredentialKeyId?: string;
+  /** The fresh platform receipt shows no credential was ever begun for this registration. */
+  providerIssuedNothing?: boolean;
   issue: () => Promise<string | { clientSecret: string; credentialKeyId: string }>;
 }): Promise<string> {
   const scoped = options.binding.localSigninBinding !== undefined || options.binding.registrationId !== undefined;
@@ -163,7 +165,8 @@ export async function createLocalAppCredential(options: {
       throw new LocalAppCredentialError('The retained secret does not match the fresh native credential acknowledgement. No new credential was requested.');
     if (journal?.phase === 'issued' && journal.baseSha256 !== digest)
       throw new LocalAppCredentialError('Local app configuration changed after issuance. Restore its previous configuration before recovering this credential.');
-    if (journal && journal.phase !== 'issued' && !options.reissue)
+    // A pending record from a failed request is moot once the platform shows it never began issuing.
+    if (journal && journal.phase !== 'issued' && !options.reissue && !(scoped && options.providerIssuedNothing))
       throw new LocalAppCredentialError('A previous credential request may have succeeded. No additional credential was requested. Restore the credential or explicitly rerun this scoped command with --reissue-local-secret.');
     if (!journal || journal.phase !== 'issued') {
       journal = { schema: scoped ? 'eai.local_app_credential.v2' : 'eai.local_app_credential.v1', phase: 'pending', ...options.binding, baseSha256: digest };

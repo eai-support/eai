@@ -714,6 +714,7 @@ Diagnostics:
                 registrationId: result.localSignin!.registrationId }, patches: optionalEnv, expectedEnv: currentEnv,
               reissue: options.reissueLocalSecret === true || options.rotateSecret === true,
               currentCredentialKeyId: result.localSignin!.credentialKeyId,
+              providerIssuedNothing: result.localSignin!.stage === 'ready' && result.localSignin!.credentialKeyId === undefined,
               issue: async () => {
                 const native = result.localSignin!;
                 if (native.credentialKeyId && !options.reissueLocalSecret && !options.rotateSecret)
