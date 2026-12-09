@@ -261,13 +261,24 @@ jobs:
             --workflow-sha "$GITHUB_SHA"
 
       - name: Install dependencies without running application-controlled scripts
-        run: npm ci --ignore-scripts
+        run: npm ci --include=dev --include=optional --ignore-scripts
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/production-audit.json"
+
+      - name: Retain production audit evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: production-audit-build
+          path: ${{ runner.temp }}/production-audit.json
+          if-no-files-found: error
 
       - name: Run dependency install scripts without package credentials
         run: npm rebuild
 
-      - name: Install Linux native CSS bindings
-        run: npm install --no-save --package-lock=false lightningcss-linux-x64-gnu@1.30.2 @tailwindcss/oxide-linux-x64-gnu@4.1.18
+      - name: Verify Linux native CSS bindings
+        run: node -e "require('lightningcss-linux-x64-gnu'); require('@tailwindcss/oxide-linux-x64-gnu')"
 
       - name: Build deterministic Object Type outputs
         env:
@@ -370,9 +381,14 @@ jobs:
           STAGED_ARCHIVE_DIGEST: ${{ steps.built-image.outputs.archive_digest }}
           IMAGE_DIGEST: ${{ steps.built-image.outputs.image_digest }}
           IMAGE_STAGING_ROOT: ${{ runner.temp }}
+          # Issues2025#3796: the app's sign-in settings, sent only when declared as repository variables.
+          EAI_COMPANY_SIGN_IN_ENABLED: ${{ vars.EAI_COMPANY_SIGN_IN_ENABLED }}
+          EAI_TENANT_MODE: ${{ vars.EAI_TENANT_MODE }}
         run: |
           node scripts/source-unknown-deployment-evidence.mjs collect \
             --source-mode "$SOURCE_MODE" \
+            --company-sign-in-enabled "$EAI_COMPANY_SIGN_IN_ENABLED" \
+            --tenant-mode "$EAI_TENANT_MODE" \
             --public-api-url "$EAI_BOUND_PUBLIC_API_URL" \
             --local-e2e-tunnel "$LOCAL_E2E_TUNNEL" \
             --local-e2e-expires-at "$LOCAL_E2E_EXPIRES_AT" \

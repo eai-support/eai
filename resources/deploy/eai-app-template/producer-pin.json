@@ -2,28 +2,28 @@
   "schemaVersion": "eai.managed-deploy-producer-pin.v1",
   "repository": "eai-support/eai-app-template",
   "candidate": {
-    "commit": "d47698fdf95cae057badef5c14a0f7de5c266852",
+    "commit": "80be06483771d6fa65e0365b3da7d224084bc615",
     "workflow": {
       "path": ".github/workflows/eai-app.yml",
-      "sha256": "sha256:b7ac4161edf235bbcf6bc31bd74891dbd13908a9e6a15029ea5448d16a34b77d"
+      "sha256": "sha256:de2b049d7a17464a61c2a73fddec71a5bb7e7a4e09b7373fec9271cc7a689a22"
     },
     "collector": {
       "path": "scripts/source-unknown-deployment-evidence.mjs",
-      "sha256": "sha256:f20a4291b03b6f877ebaa9bdba9c2c2a839225d181c23b8be19a617a25536dc6"
+      "sha256": "sha256:72f70c964dc6846b183c664793aef6ec225a527ac7a2c236a0472c9c8ae9e7c4"
     },
     "evidenceTest": {
       "path": "tests/source-unknown-deployment-evidence.test.mjs",
-      "sha256": "sha256:d674031af58c265339ddab0f9084370f7c355ba3df087239f999cbf47bae5cfd"
+      "sha256": "sha256:f77c73d4f888c4100d61b9ecc5627c916f4a035531afac5152a1721027c2c925"
     }
   },
   "releaseGate": {
     "status": "released",
-    "tag": "v1.0.27",
-    "commit": "d47698fdf95cae057badef5c14a0f7de5c266852"
+    "tag": "v1.0.31",
+    "commit": "80be06483771d6fa65e0365b3da7d224084bc615"
   },
   "githubProducerIdentity": {
     "profile": "github-environment-v1",
-    "templateCommitSha": "d47698fdf95cae057badef5c14a0f7de5c266852",
-    "workflowSha256": "sha256:b7ac4161edf235bbcf6bc31bd74891dbd13908a9e6a15029ea5448d16a34b77d"
+    "templateCommitSha": "80be06483771d6fa65e0365b3da7d224084bc615",
+    "workflowSha256": "sha256:de2b049d7a17464a61c2a73fddec71a5bb7e7a4e09b7373fec9271cc7a689a22"
   }
 }

@@ -123,6 +123,28 @@ function targetTenantId(options, mode) {
   return targetTenant;
 }
 
+/**
+ * Issues2025#3796: the app's own sign-in settings (repository variables
+ * EAI_COMPANY_SIGN_IN_ENABLED and EAI_TENANT_MODE), carried by CLI-managed
+ * evidence only when the app declares them. A typo fails the build rather than
+ * deploying with a different setting.
+ */
+function declaredAppSettings(options, mode) {
+  const companySignIn = option(options, 'companySignInEnabled');
+  const tenantMode = option(options, 'tenantMode');
+  if (companySignIn && !['true', 'false'].includes(companySignIn)) {
+    throw new Error('EAI_COMPANY_SIGN_IN_ENABLED must be true or false.');
+  }
+  if (tenantMode && !['fixed', 'group'].includes(tenantMode)) {
+    throw new Error('EAI_TENANT_MODE must be fixed or group.');
+  }
+  if (mode !== 'eai-cli-generated') return {};
+  return {
+    ...(companySignIn ? { companySignIn: companySignIn === 'true' } : {}),
+    ...(tenantMode ? { tenantMode } : {}),
+  };
+}
+
 function validateDeploymentBinding(options, mode) {
   const targetTenant = targetTenantId(options, mode);
   const appKey = option(options, 'appKey');
@@ -1971,6 +1993,7 @@ function appendOutputs(path, outputs) {
 async function collectEvidence(options) {
   const mode = sourceMode(options);
   const targetTenant = validateDeploymentBinding(options, mode);
+  const appSettings = declaredAppSettings(options, mode);
   const root = resolve(option(options, 'root', process.cwd()));
   const local = localE2eBinding(options, mode, option(options, 'environment', 'preview'), root);
   const outputDir = resolve(
@@ -2119,6 +2142,7 @@ async function collectEvidence(options) {
     ...(local ? { localE2e: local } : {}),
     ...(mode === 'eai-cli-generated' ? { sourceMode: mode } : {}),
     ...(targetTenant ? { targetTenantId: targetTenant } : {}),
+    ...appSettings,
     environment,
     workflowPath,
     workflowBlobSha,

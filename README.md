@@ -825,7 +825,7 @@ Examples:
 - Run from a clean `main` checkout
 - `gh` must be installed and authenticated
 - Before publishing, verify the bundled app template's exact tag and commit in TEST (`ae`, `cc`, `swc`) and PROD
-  (`ae`, `cc`, `gwc`).
+  (`ae`, `cc`, `swc`).
   Record the verified regions in `.eai/platform-approved-app-template.json`. The publish paths check all six regions.
 
 ### What `release.sh` validates before tagging

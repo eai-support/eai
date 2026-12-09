@@ -752,13 +752,13 @@ describe('EAI managed deployment helpers', () => {
         commit: templateCommit,
         evidenceTest: {
           path: 'tests/source-unknown-deployment-evidence.test.mjs',
-          sha256: 'sha256:d674031af58c265339ddab0f9084370f7c355ba3df087239f999cbf47bae5cfd',
+          sha256: 'sha256:f77c73d4f888c4100d61b9ecc5627c916f4a035531afac5152a1721027c2c925',
         },
       },
       githubProducerIdentity: {
         profile: 'github-environment-v1',
         templateCommitSha: templateCommit,
-        workflowSha256: 'sha256:b7ac4161edf235bbcf6bc31bd74891dbd13908a9e6a15029ea5448d16a34b77d',
+        workflowSha256: 'sha256:de2b049d7a17464a61c2a73fddec71a5bb7e7a4e09b7373fec9271cc7a689a22',
       },
       releaseGate: {
         status: 'released',

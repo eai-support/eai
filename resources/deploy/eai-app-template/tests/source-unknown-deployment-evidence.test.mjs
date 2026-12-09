@@ -35,7 +35,7 @@ const currentWorkflowFixtureRelativePath =
 const canonicalDigest =
   'bce4e34fe5c47377e6a679966a37257d944cd00ccf3c15b4ba437f144ed559ed';
 const currentWorkflowDigest =
-  'b7ac4161edf235bbcf6bc31bd74891dbd13908a9e6a15029ea5448d16a34b77d';
+  'de2b049d7a17464a61c2a73fddec71a5bb7e7a4e09b7373fec9271cc7a689a22';
 const generatedDigest =
   '77d4951b3e6852ead73cef8b9e8901e3de774f9aca70f71cc0c932c13903ff32';
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -1249,6 +1249,88 @@ test('CLI managed source computes checked-out config hash and labels its evidenc
   }
 });
 
+test('3796-apps-sso-template:AC-8 CLI managed evidence carries the app sign-in settings only when declared', () => {
+  const collect = (extraArgs, sourceMode = 'eai-cli-generated') => {
+    const workDir = mkdtempSync(join(tmpdir(), 'eai-cli-app-settings-'));
+    try {
+      const root = join(workDir, 'app');
+      writeFixtureApp(root);
+      const result = spawnSync(
+        process.execPath,
+        [
+          evidenceScript,
+          'collect',
+          '--root', root,
+          '--repo', 'eai-generated-apps/demo',
+          '--app-key', 'demo',
+          '--tenant-id', 'company-1',
+          '--environment', 'preview',
+          '--ref', 'refs/heads/main',
+          '--branch', 'main',
+          '--commit', 'a'.repeat(40),
+          '--artifact-id', '123',
+          '--artifact-digest', 'd'.repeat(64),
+          '--image-digest', `sha256:${'c'.repeat(64)}`,
+          '--operation-id', 'cli-op-1',
+          '--nonce', 'a'.repeat(64),
+          '--expected-config-hash', configHash(root),
+          '--target-tenant-id', 'hosting-tenant-1',
+          '--workflow-run-id', '123',
+          '--workflow-run-attempt', '1',
+          '--source-mode', sourceMode,
+          ...extraArgs,
+        ],
+        { encoding: 'utf8' },
+      );
+      if (result.status !== 0) return { status: result.status, stderr: result.stderr };
+      return {
+        status: 0,
+        evidence: JSON.parse(
+          readFileSync(
+            join(root, '.eai-build/evidence/source-unknown-deployment-evidence.json'),
+            'utf8',
+          ),
+        ),
+      };
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  };
+
+  // Undeclared (the workflow passes empty repository variables): nothing is sent.
+  const undeclared = collect(['--company-sign-in-enabled', '', '--tenant-mode', '']);
+  assert.equal(undeclared.status, 0);
+  assert.equal('companySignIn' in undeclared.evidence, false);
+  assert.equal('tenantMode' in undeclared.evidence, false);
+
+  const declared = collect(['--company-sign-in-enabled', 'true', '--tenant-mode', 'group']);
+  assert.equal(declared.evidence.companySignIn, true);
+  assert.equal(declared.evidence.tenantMode, 'group');
+
+  const off = collect(['--company-sign-in-enabled', 'false', '--tenant-mode', 'fixed']);
+  assert.equal(off.evidence.companySignIn, false);
+  assert.equal(off.evidence.tenantMode, 'fixed');
+
+  // Source-unknown evidence has no such fields on the PublicAPI side.
+  const sourceUnknown = collect(
+    ['--company-sign-in-enabled', 'true', '--tenant-mode', 'group'],
+    'source-unknown',
+  );
+  assert.equal(sourceUnknown.status, 0);
+  assert.equal('companySignIn' in sourceUnknown.evidence, false);
+  assert.equal('tenantMode' in sourceUnknown.evidence, false);
+
+  // A typo fails the build instead of deploying with a different setting.
+  for (const extra of [
+    ['--company-sign-in-enabled', 'yes'],
+    ['--tenant-mode', 'Group'],
+  ]) {
+    const refused = collect(extra);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /EAI_COMPANY_SIGN_IN_ENABLED|EAI_TENANT_MODE/);
+  }
+});
+
 test('CLI evidence binds each merged commit and remains repository-owner agnostic', () => {
   const workDir = mkdtempSync(join(tmpdir(), 'eai-cli-managed-update-'));
   try {
@@ -1535,7 +1617,7 @@ test('workflow sends OIDC evidence directly to the canonical PublicAPI route', (
   );
   assert.match(handoffJob, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
   assert.match(handoffJob, /^      actions: read$/m);
-  assert.match(workflow, /npm ci --ignore-scripts/);
+  assert.match(workflow, /npm ci --include=dev --include=optional --ignore-scripts/);
   assert.doesNotMatch(workflow, /> \.npmrc|>> \.npmrc/);
   assert.match(workflow, /include-hidden-files: true/);
   assert.match(workflow, /actions\/attest-build-provenance@[a-f0-9]{40}/);

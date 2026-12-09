@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Bundle template v1.0.31 (up from v1.0.27), which adds company sign-in for
+  apps: CLI-managed deploy evidence carries the app's
+  `EAI_COMPANY_SIGN_IN_ENABLED` and `EAI_TENANT_MODE` settings, and an invalid
+  value in either fails the build in every deploy mode. It also brings
+  v1.0.28 to v1.0.30: the deploy workflow now fails on high-severity production
+  dependency advisories (`npm audit --omit=dev --audit-level=high`) and checks,
+  rather than installs, the Linux CSS bindings. A customer-owned app adopting
+  the new workflow may need to refresh its dependencies first; see the
+  template's [Zod 4 migration notes](https://github.com/eai-support/eai-app-template/blob/v1.0.31/README.md#migrating-existing-apps-to-zod-4).
+  TEST selects v1.0.31 once Infra2025 publishes its pins; PROD stays on
+  v1.0.27, so no release is published from this change.
+
 - Add repeatable `--allow-ignored-file` approval for exact Git-ignored paths in
   EAI-managed deployment and source validation. Unapproved paths block upload,
   and approved files still go through credential checks.

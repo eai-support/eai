@@ -9,19 +9,19 @@
   },
   "appTemplate": {
     "repo": "https://github.com/eai-support/eai-app-template.git",
-    "version": "v1.0.27",
-    "commit": "d47698fdf95cae057badef5c14a0f7de5c266852",
-    "packageLockSha256": "a10c4ce5b6ede97c22c0d48e3fab606dd7856621f250ca92b1eef6a2dc7d2d49",
+    "version": "v1.0.31",
+    "commit": "80be06483771d6fa65e0365b3da7d224084bc615",
+    "packageLockSha256": "6146e3fdcce13b3cdffdcd0cb25bebc2d2c30d3eae0535f28df098b81c48e216",
     "enterpriseRegistry": "https://enterpriseaigroup.github.io/enterpriseai-packages/registry",
-    "enterprisePackageFingerprint": "3286fdf91d6a25a55a4d84de21bf5c592bcf11abffb96dc2be90e93414eeb646",
+    "enterprisePackageFingerprint": "a9276c5b86547ad7e323750276d15acec31d048d6d2420d1f124b5827c63f6d9",
     "enterprisePackages": {
       "@enterpriseaigroup/core": {
-        "version": "1.0.129",
-        "resolved": "https://enterpriseaigroup.github.io/enterpriseai-packages/registry/tarballs/enterpriseaigroup-core-1.0.129.tgz"
+        "version": "3.2.2",
+        "resolved": "https://enterpriseaigroup.github.io/enterpriseai-packages/registry/tarballs/enterpriseaigroup-core-3.2.2.tgz"
       },
       "@enterpriseaigroup/demo": {
-        "version": "1.0.57",
-        "resolved": "https://enterpriseaigroup.github.io/enterpriseai-packages/registry/tarballs/enterpriseaigroup-demo-1.0.57.tgz"
+        "version": "1.0.107",
+        "resolved": "https://enterpriseaigroup.github.io/enterpriseai-packages/registry/tarballs/enterpriseaigroup-demo-1.0.107.tgz"
       }
     }
   }
