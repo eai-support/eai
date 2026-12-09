@@ -164,6 +164,13 @@ function primaryTransportMatches(command, observed) {
       || (observed.method === 'DELETE' && entraSegments.length === 1 && entraSegments[0] !== '');
   }
   if (group === 'deploy') {
+    if (action === 'github' && command.split(' ')[3] === 'connect') {
+      const githubConnections = resources + '/github-connection';
+      const connectionSegments = segments(githubConnections);
+      return (observed.method === 'POST' && path === githubConnections)
+        || (observed.method === 'PUT' && connectionSegments.length === 1 && connectionSegments[0] !== '')
+        || (observed.method === 'GET' && path === githubConnections);
+    }
     // Source move and doctor require Portal/external evidence beyond prerequisite reads.
     if (action !== 'app') return false;
     const appSegments = segments(tenant + '/apps');

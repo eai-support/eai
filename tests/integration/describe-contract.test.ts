@@ -414,6 +414,18 @@ describe("built CLI discovery and error contracts", () => {
     expect(optionNames(command ?? {}).sort()).toEqual([...EAI_MANAGED_DEPLOY_FLAGS].sort());
     const sourceValidation = findCommand(schema, ["deploy", "source", "validate"]);
     expect(optionNames(sourceValidation ?? {})).toContain("--allow-ignored-file");
+    const githubConnect = findCommand(schema, ["deploy", "github", "connect"]);
+    expect(githubConnect).toBeDefined();
+    expect(optionNames(githubConnect ?? {}).sort()).toEqual([
+      "--account-type",
+      "--dry-run",
+      "--format",
+      "--installation-id",
+      "--json",
+      "--repo",
+      "--repository-selection",
+      "--tenant-id",
+    ]);
   });
 
   test.each([

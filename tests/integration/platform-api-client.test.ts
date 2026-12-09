@@ -196,8 +196,11 @@ describe('QA provision and deploy require their declared primary routes', () => 
     { name: 'customer workflow setup', commands: ['eai deploy app'], invoke: client => client.setupSourceUnknownWorkflow(tenant, appKey, { environment: 'preview', targetTenantId: targetTenant }) },
     { name: 'customer runtime bootstrap', commands: ['eai deploy app'], invoke: client => client.bootstrapSourceUnknownRuntime(tenant, appKey, 'preview', 'source-unknown-owned', targetTenant) },
     { name: 'customer retry handoff', commands: ['eai deploy app'], invoke: client => client.requestSourceUnknownDeployment(tenant, appKey, { operationId: 'source-unknown-owned', targetTenantId: targetTenant }) },
+    { name: 'tenant github connection list', commands: ['eai deploy github connect'], invoke: client => client.listResources('github-connection', { limit: 100 }) },
+    { name: 'tenant github connection create', commands: ['eai deploy github connect'], invoke: client => client.createResource('github-connection', { tenantId: tenant, targetCompanyTenantId: tenant, installationId: '12345', accountLogin: 'acme', status: 'connected' }) },
+    { name: 'tenant github connection update', commands: ['eai deploy github connect'], invoke: client => client.updateResource('github-connection', 'conn-1', { tenantId: tenant, targetCompanyTenantId: tenant, installationId: '12345', accountLogin: 'acme', status: 'connected' }, 1) },
   ]
-  const candidates = ['eai provision entra', 'eai provision unknown-action', 'eai deploy app', 'eai deploy doctor',
+  const candidates = ['eai provision entra', 'eai provision unknown-action', 'eai deploy app', 'eai deploy github connect', 'eai deploy doctor',
     'eai deploy source move', 'eai deploy source unknown-action', 'eai deploy unknown-action', 'eai deploy trigger', 'eai deploy status',
     'eai deploy setup', 'eai deploy env', 'eai deploy source validate']
   const gateways = ['https://dev-api.au.myenterprise.ai/public', 'https://test-api.au.myenterprise.ai/public']

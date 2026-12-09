@@ -1042,6 +1042,22 @@ called interface.
 
 ### Deployment Commands
 
+#### `eai deploy github connect`
+Create or update a tenant `github-connection` resource for EAI-managed deployments.
+
+**Options**:
+- `--installation-id <id>` — Exact EAI GitHub App installation ID (required)
+- `--repo <owner/repo>` — Exact GitHub repository (required)
+- `--tenant-id <id>` — Target tenant ID (defaults to active workspace)
+- `--account-type <Organization|User>` — Optional GitHub account type
+- `--repository-selection <all|selected>` — Optional installation repository scope
+- `--dry-run` — Inspect existing tenant connections without writing
+- `--format <format>` — Output format (text|json, default: text)
+
+**PublicAPI V4**: `GET /v4/data/resources/{tenantId}/github-connection`, `POST /v4/data/resources/{tenantId}/github-connection`, `PUT /v4/data/resources/{tenantId}/github-connection/{id}`
+
+---
+
 #### `eai deploy setup`
 Generate the deployment workflow and configure GitHub secrets.
 

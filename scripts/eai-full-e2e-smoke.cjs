@@ -116,6 +116,7 @@ const TRACEABILITY_BASE = [
   ['eai docs get', 'read', 'covered-by-cli', 'Owning record/job/tenant controls preserve nested values, nullable evidence and provenance from persisted ResourceAPI records.'],
   ['eai docs index', 'create/update', 'covered-by-cli', 'Controlled command tests only; indexing is not executed or claimed by the classification smoke.'],
   ['eai deploy app', 'create/update/read', 'live-optional', 'EAI_E2E_DEPLOY=1 publishes only the run-created app through EAI-managed source, requires exact successful deployment evidence and operation-bound doctor; actor proof or review pending is blocked.'],
+  ['eai deploy github connect', 'create/update/read', 'covered-by-cli', 'Controlled command tests verify input validation, idempotent tenant github-connection create/update/unchanged behavior, dry-run mode and 403 guidance; live GitHub App installation verification remains owned by PublicAPI during deployment.'],
   ['eai deploy source move', 'read/browser-handoff', 'manual', 'The CLI checks the exact active EAI-managed source and deployment, then opens the Portal for actor-bound native transfer. Controlled command tests cover the handoff; the local SOT journey owns live transfer, rebind and cleanup evidence.'],
   ['eai deploy source anchor', 'read', 'manual', 'Read the authenticated exact customer-owned source anchor and signed predecessor without creating authority or a deployment. Controlled command tests cover actor/scope denial and GET-only observation.'],
   ['eai deploy source authorize-commit', 'create/update', 'manual', 'Explicit linked-customer consent admits one provider-verified already-merged commit in the retained CLI-managed repository. This is not GitHub APPROVED review or deployed success. Controlled consent/provenance tests own behavior; the protected customer journey owns live authorization and subsequent Portal dispatch.'],
@@ -418,6 +419,9 @@ const SMOKE_CALLS = {
     'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <target-tenant-id> --retry <operation-id> --no-wait --format json',
     'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <runtime-tenant-id> --recover-failed-review <managed-operation-id> --format json',
     'eai deploy app <app-key> --target eai --tenant-id <tenant-id> --target-tenant-id <runtime-tenant-id> --recover-failed-deploy <managed-operation-id> --format json',
+  ],
+  'eai deploy github connect': [
+    'eai deploy github connect --tenant-id <tenant-id> --installation-id <installation-id> --repo <owner/repo> --account-type Organization --repository-selection selected --dry-run --format json',
   ],
   'eai deploy source move': [
     'eai deploy source move <app-key> --tenant-id <tenant-id> --target-tenant-id <runtime-tenant-id> --environment preview --source-operation <cli-managed-operation-id> --no-open --format json',
@@ -1070,6 +1074,11 @@ const ARTIFACT_CLEANUP = {
     createsExternalArtifact: 'Yes - GitHub Actions run and EAI-managed TenantInfra deployment',
     cleanupMechanism: 'Exact app deletion receipt must verify manifest-owned deployment resources; leaf tenant cleanup follows',
     cleanupVerified: 'Requires app receipt and absent enrollment; pending review never becomes deployment success',
+  },
+  'eai deploy github connect': {
+    createsExternalArtifact: 'Yes - tenant github-connection resource record in ResourceAPI',
+    cleanupMechanism: 'Controlled command tests only; live tenant github-connection records are removed via eai resources delete github-connection <id> or Admin Portal disconnect',
+    cleanupVerified: 'Not executed in default smoke; controlled tests verify idempotent create/update/unchanged and dry-run paths',
   },
   'eai deploy source move': {
     createsExternalArtifact: 'No - CLI verifies source and returns a Portal handoff; a later customer-authorized Portal action can transfer the repository',

@@ -12,6 +12,7 @@ import {
   type ManagedDeployState,
 } from "../lib/eai-managed-deploy.js";
 import {
+  apiErrorCode,
   apiMessage,
   fail,
   repositoryNextAction,
@@ -129,6 +130,8 @@ export async function startCustomerSource(
         apiMessage(payload, ""),
         context.tenantId,
         repository.slug,
+        apiErrorCode(payload),
+        installationId,
       ),
   );
 

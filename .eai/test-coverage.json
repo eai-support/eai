@@ -660,6 +660,35 @@
             "backend"
           ],
           "required_deployed_contracts": []
+        },
+        {
+          "id": "3812-github-connection-cli-flow",
+          "description": "403 GITHUB_CONNECTION_NOT_AUTHORIZED and GitHub connection errors take precedence over generic 403 tenant guidance in repositoryNextAction, pointing to eai deploy github connect and Admin Portal deployment settings; eai deploy github connect idempotently creates or updates the tenant github-connection resource matching PublicAPI's exact schema.",
+          "owned_paths": [
+            "src/commands/eai-managed-deploy-contract.ts",
+            "src/commands/eai-managed-deploy-customer-source.ts",
+            "src/commands/deploy-github.ts",
+            "src/commands/deploy.ts",
+            "scripts/eai-full-e2e-smoke.cjs",
+            "scripts/audit-cli-backend.cjs",
+            "scripts/cli-qa-execution-scope.cjs",
+            "scripts/generate-release-docs.cjs",
+            "specs/3812-github-connection-cli-flow.md"
+          ],
+          "required_repo_tests": [
+            "tests/unit/deploy-github.test.ts",
+            "tests/integration/deploy-github.test.ts",
+            "tests/integration/describe-contract.test.ts",
+            "tests/integration/platform-api-client.test.ts",
+            "tests/integration/full-e2e-smoke.test.ts"
+          ],
+          "required_ci_checks": [
+            "ci/eai-cli-tests"
+          ],
+          "required_cross_service_surfaces": [
+            "backend"
+          ],
+          "required_deployed_contracts": []
         }
       ]
     }
