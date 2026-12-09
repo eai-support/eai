@@ -922,7 +922,7 @@ None.
 
 ### Why This Might Happen
 
-- An active publish, ambiguous predecessor, failed review limit or unavailable provider can stop source preparation.
+- An active publish, ambiguous predecessor, failed review or deployment workflow limit, or unavailable provider can stop source preparation.
 - Unknown failures do not prove that no remote operation was created. Preserve the original output and recovery receipt.
 - Only published error codes and validated template pins are displayed; provider messages are not recovery authority.
 
@@ -932,12 +932,12 @@ None.
 
 ### Fixes
 
-- `Contact EAI support with the original operation reference` (read-only) — Resolve an ambiguous predecessor, exhausted review recovery, or unknown publication outcome before starting another publish.
+- `Contact EAI support with the original operation reference` (read-only) — Resolve an ambiguous predecessor, exhausted review or deployment workflow recovery, or unknown publication outcome before starting another publish.
 
 ### Stop Conditions
 
 - The original publication outcome is unknown.
-- The server reports an active publish, ambiguous predecessor or review recovery limit.
+- The server reports an active publish, ambiguous predecessor, or review/deployment workflow recovery limit.
 
 ### Escalation Evidence
 

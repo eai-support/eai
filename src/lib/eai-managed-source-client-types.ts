@@ -78,8 +78,18 @@ export interface CliManagedSourceOperation extends CliManagedSourceScope {
     [key: string]: unknown;
   };
   error?: unknown;
+  workflowFailure?: CliManagedDeploymentWorkflowFailure;
   expiresAt: string;
   upload?: { url: string; ticket: string; expiresAt: string; sha256: string; purpose?: 'review-repair' };
+}
+
+/** Server-verified receipt for a post-merge deployment workflow failure that cleared a deploying lock. */
+export interface CliManagedDeploymentWorkflowFailure {
+  readonly schemaVersion: "eai.cli_managed_deployment_workflow_failure.v1";
+  readonly receiptSha256: string;
+  readonly workflowRunId: number;
+  readonly runAttemptCount: number;
+  readonly recordedAt: string;
 }
 
 /** SECURITY: recovery can replace only the exact unmerged review derived from the original partial bundle. */
