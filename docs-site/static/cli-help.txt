@@ -644,6 +644,42 @@ before starting another publish. Run eai errors explain managed_source_rejected.
 
 ---
 
+eai deploy github connect --help
+================================
+
+Usage: eai deploy github connect [options]
+
+Create or update a tenant GitHub connection for EAI-managed deployments
+
+Options:
+  --installation-id <id>              Exact EAI GitHub App installation ID
+  --repo <owner/repo>                 Exact GitHub repository (owner/name)
+  --tenant-id <id>                    Target tenant ID (defaults to active
+                                      workspace)
+  --account-type <type>               Optional GitHub account type
+                                      (Organization|User)
+  --repository-selection <selection>  Optional installation repository scope
+                                      (all|selected)
+  --dry-run                           Validate and inspect existing tenant
+                                      connections without writing (default:
+                                      false)
+  --format <format>                   Output format (text|json) (default:
+                                      "text")
+  --json                              Output raw JSON (deprecated, use --format
+                                      json) (default: false)
+  -h, --help                          display help for command
+
+Examples:
+  $ eai deploy github connect --installation-id 12345 --repo org/my-app
+  $ eai deploy github connect --tenant-id tenant-1 --installation-id 12345 --repo org/my-app --format json
+  $ eai deploy github connect --tenant-id tenant-1 --installation-id 12345 --repo org/my-app --dry-run --format json
+
+Requires workspace administrator permission on the target tenant. PublicAPI
+still verifies live GitHub App installation access to the private repository
+during `eai deploy app`.
+
+---
+
 eai app delete --help
 =====================
 

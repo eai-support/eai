@@ -141,6 +141,17 @@ it cannot be silently replaced by the template runtime. The check reports
 unsupported controls and preserves your changes. A passing source check does
 not prove that the build, deployment or hosted readiness has completed.
 
+For customer-owned repositories deployed through `eai deploy app --source customer-owned`,
+bind the GitHub App installation to the owning tenant first:
+
+```bash
+eai deploy github connect --tenant-id <tenant-id> --installation-id <installation-id> --repo <owner/repo>
+```
+
+This idempotently creates or updates the tenant's `github-connection` record.
+PublicAPI still verifies live GitHub App installation access to the private
+repository during deployment.
+
 ## Object Type Identifiers
 
 Do not move every Object Type field to kebab-case. A definition keeps both a

@@ -25,6 +25,7 @@ import {
 } from '../lib/runtime-contract.js';
 import { eaiManagedDeployCommand } from './eai-managed-deploy.js';
 import { eaiManagedSourceCommand } from './eai-managed-source-move.js';
+import { deployGitHubCommand } from './deploy-github.js';
 import { resolveCommandContext } from '../lib/context.js';
 import {
   classifyManagedOperationStatus,
@@ -48,6 +49,7 @@ export const deployCommand = new Command('deploy')
 
 deployCommand.addCommand(eaiManagedDeployCommand);
 deployCommand.addCommand(eaiManagedSourceCommand);
+deployCommand.addCommand(deployGitHubCommand);
 
 // ─── eai deploy setup ─────────────────────────────────────────────────────
 

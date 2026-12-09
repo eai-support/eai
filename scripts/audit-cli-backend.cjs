@@ -22,7 +22,7 @@ const CONTRACTS = {
   chat: { routes: ['/v4/ai'], services: ['PublicAPI', 'Authz', 'AICore', 'workflow providers'] },
   workflow: { routes: ['/v4/integrations', '/v4/workflows', '/v4/platform', '/v4/data/resources'], services: ['PublicAPI', 'Authz', 'AICore', 'Configurator', 'Admin Portal provisioning', 'ResourceAPI'] },
   docs: { routes: ['/v4/data/documents'], services: ['PublicAPI', 'Authz', 'AICore', 'ResourceAPI', 'workflow providers'] },
-  deploy: { routes: ['/v4/platform'], services: ['PublicAPI', 'Authz', 'Admin Portal provisioning', 'TenantInfra', 'GitHub', 'Azure'] },
+  deploy: { routes: ['/v4/platform', '/v4/data/resources'], services: ['PublicAPI', 'Authz', 'ResourceAPI', 'Admin Portal provisioning', 'TenantInfra', 'GitHub', 'Azure'] },
   provision: { routes: ['/v4/platform', '/v4/data/resources'], services: ['PublicAPI', 'Authz', 'AdminAPI', 'AzureAPI', 'ResourceAPI', 'CIAM'] },
   verify: { routes: ['/health', '/v4/identity', '/v4/data/resources', '/v4/ai'], services: ['PublicAPI', 'Authz', 'ResourceAPI', 'AICore'] },
   doctor: { routes: ['/health', '/v4/identity'], services: ['PublicAPI', 'Authz'] },
