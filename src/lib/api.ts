@@ -1776,6 +1776,18 @@ export class PlatformAPIClient {
     );
   }
 
+  async getAppObjectTypeManifest(
+    verticalKey: string,
+    targetTenantId?: string,
+  ): Promise<Response> {
+    return this.publicRequest(
+      `${PUBLIC_PLATFORM_PATH}/tenants/${encodeURIComponent(this.tenantId)}/apps/${encodeURIComponent(verticalKey)}/object-types/manifest`,
+      'GET',
+      undefined,
+      targetTenantId ? { targetTenantId } : undefined,
+    );
+  }
+
   async saveAppObjectTypeManifest(
     verticalKey: string,
     objectTypes: Record<string, unknown>[],

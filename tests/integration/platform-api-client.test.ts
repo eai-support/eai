@@ -1378,6 +1378,21 @@ describe('PlatformAPIClient', () => {
     expect(init?.body).toBeUndefined()
   })
 
+  test('reads app object type manifests through the public platform router with optional targetTenantId', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{}', { status: 200 }))
+
+    const client = new PlatformAPIClient('https://example.test', 'parent-1')
+    await client.getAppObjectTypeManifest('no-code-builder')
+    await client.getAppObjectTypeManifest('my-app', 'child-1')
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [String(url), init?.method, init?.body])).toEqual([
+      ['https://example.test/v4/platform/tenants/parent-1/apps/no-code-builder/object-types/manifest', 'GET', undefined],
+      ['https://example.test/v4/platform/tenants/parent-1/apps/my-app/object-types/manifest?targetTenantId=child-1', 'GET', undefined],
+    ])
+  })
+
   test('saves app object type manifests through the public platform router', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
