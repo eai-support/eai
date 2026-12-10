@@ -9,7 +9,7 @@ vi.mock('../../src/lib/auth.js', () => ({
   getAccessToken: vi.fn(async () => '<fixture-access-token>'),
 }))
 
-import { INIT_APP_CREATE_REQUEST_TIMEOUT_MS, MANAGED_PUBLIC_REQUEST_TIMEOUT_MS, MANAGED_SOURCE_UPLOAD_TIMEOUT_MS, PlatformAPIClient, isChildTenantCreateRequest, isManagedPublicRequestTimeout, parseApiError, readManagedPublicResponseText, withPublicRequestObservation } from '../../src/lib/api.js'
+import { INIT_APP_CREATE_REQUEST_TIMEOUT_MS, MANAGED_PUBLIC_REQUEST_TIMEOUT_MS, MANAGED_RUNTIME_SETUP_TIMEOUT_MS, MANAGED_SOURCE_UPLOAD_TIMEOUT_MS, PlatformAPIClient, isChildTenantCreateRequest, isManagedPublicRequestTimeout, parseApiError, readManagedPublicResponseText, withPublicRequestObservation } from '../../src/lib/api.js'
 import { getAccessToken } from '../../src/lib/auth.js'
 import { pollExactOperation, readExactOperation } from '../../src/commands/eai-managed-deploy-operation.js'
 
@@ -2197,6 +2197,64 @@ describe('PlatformAPIClient', () => {
         requiresTenantInfra: true,
       },
     })
+  })
+
+  test('bounds source-unknown deployment handoff to runtime-setup ceiling while respecting tighter budgets (3814-deploy-retry-timeout:AC-1)', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 202 }))
+    const payload = {
+      operationId: 'source-unknown-op',
+      targetTenantId: 'tenant-runtime',
+      environment: 'preview',
+    }
+
+    const defaultClient = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-parent')
+    const wideClient = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-parent', {
+      managedRequestTimeoutMs: 900_000,
+    })
+    const tightClient = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-parent', {
+      managedRequestTimeoutMs: 45_000,
+    })
+
+    await defaultClient.requestSourceUnknownDeployment('tenant-parent', 'rates-review', payload)
+    await wideClient.requestSourceUnknownDeployment('tenant-parent', 'rates-review', payload)
+    await tightClient.requestSourceUnknownDeployment('tenant-parent', 'rates-review', payload)
+    await wideClient.requestSourceUnknownDeployment('tenant-parent', 'rates-review', payload, 12_000)
+
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([
+      MANAGED_RUNTIME_SETUP_TIMEOUT_MS,
+      MANAGED_RUNTIME_SETUP_TIMEOUT_MS,
+      45_000,
+      12_000,
+    ])
+  })
+
+  test('aborts a hung source-unknown deployment handoff as a managed request timeout (3814-deploy-retry-timeout:AC-1)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const signal = init?.signal
+      if (!signal) throw new Error('A managed deadline signal is required')
+      const alive = setInterval(() => {}, 1000)
+      try {
+        return await new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      } finally { clearInterval(alive) }
+    })
+
+    const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-parent', {
+      managedRequestTimeoutMs: 25,
+    })
+    let error: unknown
+    try {
+      await client.requestSourceUnknownDeployment('tenant-parent', 'rates-review', {
+        operationId: 'source-unknown-op',
+        targetTenantId: 'tenant-runtime',
+        environment: 'preview',
+      })
+    } catch (caught) {
+      error = caught
+    }
+    expect(isManagedPublicRequestTimeout(error)).toBe(true)
   })
 
   test('reads latest source-unknown deployment handoff status through the public platform router', async () => {

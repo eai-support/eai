@@ -366,7 +366,8 @@
             "tests/integration/gofer.test.ts",
             "src/commands/eai-managed-source-authorize-commit.ts",
             "src/lib/eai-managed-template-requirement.ts",
-            ".eai/platform-approved-app-template.json"
+            ".eai/platform-approved-app-template.json",
+            "specs/3814-deploy-retry-timeout.md"
           ],
           "required_repo_tests": [
             "tests/unit/eai-managed-deploy.test.ts",

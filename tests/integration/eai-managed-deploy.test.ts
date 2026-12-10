@@ -2317,8 +2317,19 @@ fi
     ], { from: 'user' });
     const result = JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''));
     expect(result).toMatchObject({
-      ok: false, error: { code: boundary === 'operation-poll' ? 'SOURCE_OPERATION_TIMEOUT' : 'EAI_MANAGED_DEPLOY_FAILED' },
+      ok: false,
+      error: {
+        code:
+          boundary === 'operation-poll'
+            ? 'SOURCE_OPERATION_TIMEOUT'
+            : boundary === 'handoff'
+              ? 'DEPLOYMENT_HANDOFF_TIMEOUT'
+              : 'EAI_MANAGED_DEPLOY_FAILED',
+      },
     });
+    if (boundary === 'handoff') {
+      expect(result.error.nextAction).toContain(`--resume ${state.operationId}`);
+    }
     if (boundary === 'operation-poll') {
       expect(result.error.nextAction).toContain(`--retry ${state.operationId} against its saved gateway`);
       expect(result.error.nextAction).not.toContain('--resume');
@@ -2328,6 +2339,109 @@ fi
     expect(requests.filter(({ url }) => url.endsWith('/source-unknown/deploy'))).toHaveLength(boundary === 'github-link' ? 0 : 1);
     expect(requests.some(({ url }) => url.endsWith('/runtime-bootstrap') || url.endsWith('/workflow-setup'))).toBe(false);
     expect(requests.some(({ signal }) => signal?.aborted)).toBe(true);
+    expect(process.exitCode).toBe(1);
+  });
+
+  test.each([900, 10] as const)('uses the 180s runtime-setup ceiling for source-unknown/deploy when --timeout %s permits it (3814-deploy-retry-timeout:AC-1)', async (timeoutSec) => {
+    await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+    const state = customerRetryState({ targetTenantId: 'runtime-child' });
+    await saveManagedDeployState(state);
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    const timeoutCallsByPath: Array<{ url: string; timeoutMs: number | undefined }> = [];
+    let deployed = false;
+    const identityImpl = stubManagedOperation().getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      const lastTimeoutCall = timeoutSpy.mock.calls.at(-1);
+      timeoutCallsByPath.push({ url, timeoutMs: lastTimeoutCall?.[0] });
+      if (url.includes('/managed-deployments/operations/')) return jsonResponse({
+        appScopeTenantId: TENANT_ID, targetTenantId: state.targetTenantId, appKey: state.appKey,
+        operationId: state.operationId, environment: state.environment, sourceMode: 'source-unknown',
+        sourceStatus: deployed ? 'queued' : 'handoff_pending', status: deployed ? 'queued' : 'handoff_pending',
+        setup: customerOperationSetup(state), evidence: { status: 'accepted' },
+      });
+      if (url.includes('/cli-managed-source/github-link-sessions/')) return jsonResponse(linkedGitHubSession('verified', state.targetTenantId));
+      if (url.endsWith('/source-unknown/deploy')) { deployed = true; return jsonResponse({ status: 'queued' }, 202); }
+      return identityImpl(input);
+    }));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await eaiManagedDeployCommand.parseAsync([
+      state.appKey, '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', state.targetTenantId,
+      '--retry', state.operationId, '--timeout', String(timeoutSec), '--no-wait', '--format', 'json',
+    ], { from: 'user' });
+    const deployCall = timeoutCallsByPath.find(({ url }) => url.endsWith('/source-unknown/deploy'));
+    expect(deployCall?.timeoutMs).toBe(timeoutSec === 900 ? 180_000 : 10_000);
+    expect(JSON.parse(output.mock.calls.map(([value]) => String(value)).join(''))).toMatchObject({ status: 'queued' });
+    expect(process.exitCode).toBe(0);
+  });
+
+  test.each([
+    ['hung-body', 'json'],
+    ['hung-request', 'text'],
+    ['gateway-504', 'json'],
+  ] as const)('advises --resume <operationId> when source-unknown/deploy times out during --retry (%s, %s) (3814-deploy-retry-timeout:AC-2)', async (mode, outputFormat) => {
+    await writeFile(join(projectRoot, 'eai.runtime.json'), '{}');
+    const state = customerRetryState({ targetTenantId: 'runtime-child' });
+    await saveManagedDeployState(state);
+    const identityImpl = stubManagedOperation().getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = String(input);
+      if (url.includes('/managed-deployments/operations/')) return jsonResponse({
+        appScopeTenantId: TENANT_ID, targetTenantId: state.targetTenantId, appKey: state.appKey,
+        operationId: state.operationId, environment: state.environment, sourceMode: 'source-unknown',
+        sourceStatus: 'handoff_pending', status: 'handoff_pending',
+        setup: customerOperationSetup(state), evidence: { status: 'accepted' },
+      });
+      if (url.includes('/cli-managed-source/github-link-sessions/')) return jsonResponse(linkedGitHubSession('verified', state.targetTenantId));
+      if (url.endsWith('/source-unknown/deploy')) {
+        if (mode === 'gateway-504') return jsonResponse({ message: 'Gateway timeout' }, 504);
+        const signal = init?.signal;
+        if (!signal) throw new Error('The managed request must supply its bounded deadline');
+        if (mode === 'hung-body') {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const alive = setInterval(() => {}, 1000);
+              signal.addEventListener('abort', () => {
+                clearInterval(alive);
+                controller.error(new DOMException('Native body read aborted', 'AbortError'));
+              }, { once: true });
+              controller.enqueue(new TextEncoder().encode('{'));
+            },
+          });
+          return new Response(body, { status: 202, headers: { 'Content-Type': 'application/json' } });
+        }
+        const alive = setInterval(() => {}, 1000);
+        try {
+          return await new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        } finally { clearInterval(alive); }
+      }
+      return identityImpl(input);
+    }));
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await eaiManagedDeployCommand.parseAsync([
+      state.appKey, '--target', 'eai', '--tenant-id', TENANT_ID, '--target-tenant-id', state.targetTenantId,
+      '--retry', state.operationId, '--timeout', '1', '--no-wait', '--format', outputFormat,
+    ], { from: 'user' });
+    const expectedCode = mode === 'gateway-504' ? 'DEPLOYMENT_HANDOFF_FAILED' : 'DEPLOYMENT_HANDOFF_TIMEOUT';
+    if (outputFormat === 'json') {
+      const result = JSON.parse(stdoutSpy.mock.calls.map(([value]) => String(value)).join(''));
+      expect(result).toMatchObject({ ok: false, error: { code: expectedCode } });
+      expect(result.error.nextAction).toContain(`--resume ${state.operationId}`);
+    } else {
+      const text = [
+        ...stdoutSpy.mock.calls.map(([value]) => String(value)),
+        ...stderrSpy.mock.calls.map(([value]) => String(value)),
+        ...logSpy.mock.calls.map(args => args.map(String).join(' ')),
+        ...errSpy.mock.calls.map(args => args.map(String).join(' ')),
+      ].join('\n');
+      expect(text).toContain(expectedCode);
+      expect(text).toContain(`--resume ${state.operationId}`);
+    }
     expect(process.exitCode).toBe(1);
   });
 
