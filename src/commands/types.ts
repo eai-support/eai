@@ -1630,14 +1630,28 @@ async function readPublicationCatalog(
       || typeof sql.databaseAlias !== "string" || typeof sql.tenantSchemaStrategy !== "string") {
       throw new Error(`The runtime catalog is missing the published SQL binding for ${doc.name}.`);
     }
-    if (sql.databaseAlias !== APP_SQL_DATABASE_ALIAS || sql.tenantSchemaStrategy !== 'per-tenant-database') continue;
+    if (sql.databaseAlias !== APP_SQL_DATABASE_ALIAS) continue;
+    const isDedicatedPostgres = sql.tenantSchemaStrategy === "per-tenant-database";
+    const isLegacyPrefixedSchemaPostgres =
+      sql.tenantSchemaStrategy === "per-tenant-schema" && !sql.tableName.startsWith(prefix);
+    if (!isDedicatedPostgres && !isLegacyPrefixedSchemaPostgres) continue;
     const matches = types.filter(type => matchesRequestedType(doc, type));
     const [type] = matches;
     const row = doc.id ? records.get(doc.id) : undefined;
-    if (!doc.id || !doc.slug || matches.length !== 1 || type.name !== doc.name || type.slug !== doc.slug
-      || docs.some(other => other !== doc && matchesRequestedType(other, type))
-      || !row || row.scope !== 'tenant' || (isRecord(row.tenant) ? row.tenant.id : row.tenant) !== binding.runtimeTenantId
-      || typeof row.updatedAt !== 'string' || !row.updatedAt) {
+    const exactCatalogMatch =
+      Boolean(doc.id) &&
+      Boolean(doc.slug) &&
+      matches.length === 1 &&
+      type.name === doc.name &&
+      type.slug === doc.slug &&
+      !docs.some(other => other !== doc && matchesRequestedType(other, type)) &&
+      Boolean(row) &&
+      row?.scope === "tenant" &&
+      (isRecord(row?.tenant) ? row.tenant.id : row?.tenant) === binding.runtimeTenantId &&
+      typeof row?.updatedAt === "string" &&
+      Boolean(row.updatedAt);
+    if (!exactCatalogMatch) {
+      if (!isDedicatedPostgres) continue;
       throw new PublishedBindingReviewError([doc.slug ?? doc.name], {
         binding,
         tenantKey,
@@ -1646,10 +1660,17 @@ async function readPublicationCatalog(
       });
     }
     const next = type.storageBinding?.sql;
-    if ((type.storageBackend ?? 'postgresql') !== 'postgresql' || type.storageMetadataStatus !== 'ready'
-      || !next || next.databaseAlias !== sql.databaseAlias || next.tenantSchemaStrategy !== sql.tenantSchemaStrategy
-      || (next.schemaName ?? null) !== (sql.schemaName ?? null) || next.tableName !== sql.tableName) {
-      throw new PublishedBindingReviewError([doc.slug], {
+    const exactSqlBinding =
+      (type.storageBackend ?? "postgresql") === "postgresql" &&
+      type.storageMetadataStatus === "ready" &&
+      Boolean(next) &&
+      next?.databaseAlias === sql.databaseAlias &&
+      next?.tenantSchemaStrategy === sql.tenantSchemaStrategy &&
+      (next?.schemaName ?? null) === (sql.schemaName ?? null) &&
+      next?.tableName === sql.tableName;
+    if (!exactSqlBinding) {
+      if (!isDedicatedPostgres) continue;
+      throw new PublishedBindingReviewError([doc.slug!], {
         binding,
         tenantKey,
         enrollmentId,
@@ -1657,11 +1678,12 @@ async function readPublicationCatalog(
       });
     }
     const requiresGrant = !sql.tableName.startsWith(prefix);
-    if (requiresGrant && isPublishedTypeUnchanged(type, row)) {
-      skippedUnchanged.add(doc.slug);
+    if (requiresGrant && row && isPublishedTypeUnchanged(type, row)) {
+      skippedUnchanged.add(doc.slug!);
       continue;
     }
-    candidates.set(doc.slug, { id: doc.id, version: row.updatedAt, requiresGrant });
+    if (!isDedicatedPostgres) continue;
+    candidates.set(doc.slug!, { id: doc.id!, version: row!.updatedAt as string, requiresGrant });
   }
   const typesToPublish = types.filter(
     type => !skippedUnchanged.has(type.slug ?? deriveObjectTypeSlugV1(type.name)),

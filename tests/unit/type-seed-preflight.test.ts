@@ -1298,4 +1298,99 @@ describe('Object Type publication prerequisites', () => {
     expect(result.nextAction).not.toContain('../etc/passwd');
     expect(process.exitCode).toBe(1);
   });
+
+  test('[3834-types-seed-unchanged-binding:AC-1] unchanged per-tenant-schema legacy-prefix types with legacy relationships skip cleanly while changed sibling fails closed', async () => {
+    const appKey = 'trust-administration-v2';
+    const root = await mkdtemp(join(tmpdir(), 'eai-seed-3834-schema-legacy-'));
+    roots.push(root);
+    await mkdir(join(root, 'src/eai.config'), { recursive: true });
+    await writeFile(join(root, '.env.local'), `EAI_APP_KEY=${appKey}\nEAI_TENANT_ID=${runtime}\n`);
+    const baseStorage = {
+      storageBackend: 'postgresql',
+      storageMetadataStatus: 'ready' as const,
+      storageBinding: {
+        sql: {
+          databaseAlias: 'tenant-postgres',
+          tenantSchemaStrategy: 'per-tenant-schema' as const,
+          tableName: 't111111111111_trust_administration_tenant_resources',
+        },
+      },
+    };
+    const trustType = {
+      name: 'Trust',
+      slug: 'trust',
+      displayName: 'Trust',
+      status: 'published' as const,
+      ...baseStorage,
+      properties: [
+        { name: 'trustName', type: 'text' as const, required: true },
+        { name: 'decidedBy', type: 'relationship' as const, required: false, indexed: true },
+      ],
+      linkTypes: [],
+      actions: [],
+    };
+    const reviewType = {
+      name: 'DocumentReview',
+      slug: 'document-review',
+      displayName: 'Document Review',
+      status: 'published' as const,
+      ...baseStorage,
+      properties: [
+        { name: 'trust', type: 'relationship' as const, required: true, indexed: true },
+      ],
+      linkTypes: [],
+      actions: [],
+    };
+    const remoteRows = [
+      { ...trustType, id: 'def-trust', scope: 'tenant', tenant: runtime, updatedAt: '2026-12-01T00:00:00.000Z' },
+      { ...reviewType, id: 'def-review', scope: 'tenant', tenant: runtime, updatedAt: '2026-12-01T00:00:00.000Z' },
+    ];
+    await writeFile(
+      join(root, 'src/eai.config/object-types.ts'),
+      'export const objectTypes = ' + JSON.stringify({ [appKey]: [trustType, reviewType] }) + ';',
+    );
+    vi.spyOn(context, 'resolveCommandContext').mockResolvedValue({
+      root, publicApiUrl: 'https://test-api.example.com', tenantId: runtime,
+      activeTenant: { id: runtime, slug: appKey, name: 'Trust child' }, memberships: [], tokens: {},
+    } as context.CommandContext);
+    vi.spyOn(PlatformAPIClient.prototype, 'getBoundAppProvisioningJobs').mockImplementation(async () => Response.json({
+      tenantId: runtime, targetTenantId: runtime, appKey, enrollmentId: 'enr-trust',
+      enrollment: { tenantId: runtime, verticalKey: appKey, childTenantId: runtime, provisioningState: 'ready' },
+    }));
+    vi.spyOn(PlatformAPIClient.prototype, 'getPublishedObjectTypes').mockImplementation(async () => catalogPage(remoteRows));
+    const ownership = vi.spyOn(PlatformAPIClient.prototype, 'getAppDeletionPlan').mockImplementation(async () => new Response(null, { status: 404 }));
+    const save = vi.spyOn(PlatformAPIClient.prototype, 'saveAppObjectTypeManifest');
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    // 1. All unchanged: dry-run & seed succeed cleanly without invoking ownership/write endpoints.
+    await typesCommand.parseAsync(['seed', '--dry-run', '--tenant-key', appKey, '--format', 'json'], { from: 'user' });
+    const dryRun = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(dryRun.error).toBeUndefined();
+    expect(dryRun.failed).toBe(0);
+    expect(dryRun.skipped).toBe(2);
+    expect([...dryRun.unchangedObjectTypes].sort()).toEqual(['document-review', 'trust']);
+    expect(dryRun.requestedObjectTypes).toEqual([]);
+    expect(ownership).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(process.exitCode ?? 0).toBe(0);
+
+    // 2. One changed type: unchanged sibling is skipped; only changed type hits fail-closed review.
+    const changedReview = {
+      ...reviewType,
+      properties: [...reviewType.properties, { name: 'analysis', type: 'json' as const, required: false }],
+    };
+    await writeFile(
+      join(root, 'src/eai.config/object-types.ts'),
+      'export const objectTypes = ' + JSON.stringify({ [appKey]: [trustType, changedReview] }) + ';',
+    );
+    await typesCommand.parseAsync(['seed', '--dry-run', '--tenant-key', appKey, '--format', 'json'], { from: 'user' });
+    const partial = JSON.parse(String(output.mock.calls.at(-1)?.[0])).tenants[0];
+    expect(partial.errorCode).toBe('EAI_PUBLISHED_BINDING_REVIEW_REQUIRED');
+    expect(partial.error).toContain('document-review');
+    expect(partial.error).not.toContain('(trust');
+    expect(partial.error).not.toContain('trust,');
+    expect(ownership).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
 });
