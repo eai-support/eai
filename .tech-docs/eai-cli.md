@@ -222,7 +222,7 @@ authorization workspace separately.
 | `eai login`, `eai logout`, `eai whoami` | Manage local authentication and inspect active context.                                   |
 | `eai workspace`                         | List, select, create, inspect, and administer workspace context. `eai tenant` remains available as a compatibility alias.     |
 | `eai types`                             | Validate, seed, diff, and pull Object Type definitions.                                   |
-| `eai resources`                         | List, get, create, update, delete, query, aggregate, search, and manage ResourceAPI data. |
+| `eai resources`                         | List, get, create, update, delete, history, query, aggregate, search, and manage ResourceAPI data. |
 | `eai docs`                              | Upload, classify, and index documents for platform processing and RAG.                    |
 | `eai kb upload`                         | Upload and index one tenant-explicit Knowledge Base file using its resolved regional API. |
 | `eai chat`                              | Send or stream chat requests through configured AI workflows.                             |
@@ -256,7 +256,7 @@ Prefer product-shaped commands before `eai publicapi`:
 | Select workspace        | `eai workspace list`, `eai workspace select <slug>`            |
 | Publish Object Types | `eai types validate`, `eai types seed`, `eai types diff` |
 | Inspect schemas      | `eai resources schema --tenant-id <workspace-id>`           |
-| Work with resources  | `eai resources list/get/create/update/delete/query`      |
+| Work with resources  | `eai resources list/get/create/update/delete/history/query` |
 | Discover or execute actions | `eai types actions <type>`, `eai resources action <type> <id> <action>` |
 | Search resources     | `eai resources search "<query>" --mode hybrid`           |
 | Work with documents  | `eai docs configure-type`, `eai docs upload`, `eai docs classify`, `eai docs job/get` |

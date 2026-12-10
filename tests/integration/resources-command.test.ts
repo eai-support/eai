@@ -712,6 +712,424 @@ describe('eai resources command guidance', () => {
     expect(createJson).not.toContain('child_relation_invalid');
     expect(createJson).not.toContain('bootstrap-admin');
   });
+
+  test('[3832-resources-history-command:AC-1] history resolves --tenant-id override, normalizes slug, encodes id, and forwards page/limit query params', async () => {
+    const overrideTenantId = '22222222-2222-4222-8222-222222222222';
+    const resourceId = 'res/001';
+    const observed: { url: string; tenantHeader: string | null }[] = [];
+
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/identity/tenants`, () =>
+        HttpResponse.json({
+          tenants: [
+            {
+              id: overrideTenantId,
+              displayName: 'Override Workspace',
+              slug: 'override-ws',
+              isActive: true,
+              isTenantAdmin: true,
+              roles: ['tenant-admin'],
+            },
+          ],
+        }),
+      ),
+      http.get(`${API_BASE}/v4/data/resources/${overrideTenantId}/conversation-message/:id/history`, ({ request }) => {
+        observed.push({
+          url: request.url,
+          tenantHeader: request.headers.get('X-Tenant-Id'),
+        });
+        return HttpResponse.json({
+          resource_id: resourceId,
+          docs: [],
+          totalDocs: 0,
+          page: 2,
+          limit: 10,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPrevPage: true,
+        });
+      }),
+    );
+
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await resourcesCommand.parseAsync(
+      [
+        'history',
+        'ConversationMessage',
+        resourceId,
+        '--tenant-id',
+        overrideTenantId,
+        '--page',
+        '2',
+        '--limit',
+        '10',
+        '--format',
+        'json',
+      ],
+      { from: 'user' },
+    );
+
+    expect(observed).toHaveLength(1);
+    const parsedUrl = new URL(observed[0].url);
+    expect(parsedUrl.pathname).toBe(`/v4/data/resources/${overrideTenantId}/conversation-message/res%2F001/history`);
+    expect(parsedUrl.searchParams.get('page')).toBe('2');
+    expect(parsedUrl.searchParams.get('limit')).toBe('10');
+    expect(observed[0].tenantHeader).toBe(overrideTenantId);
+    expect(JSON.parse(String(write.mock.calls.at(-1)?.[0]))).toMatchObject({
+      resource_id: resourceId,
+      page: 2,
+      limit: 10,
+      docs: [],
+    });
+  });
+
+  test.each([
+    ['--page', '0'],
+    ['--page', '-1'],
+    ['--page', 'abc'],
+    ['--limit', '0'],
+    ['--limit', '101'],
+    ['--limit', 'abc'],
+  ])('[3832-resources-history-command:AC-1] history rejects invalid %s %s before auth or HTTP', async (flag, value) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('Controlled exit');
+    }) as never);
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    await expect(
+      resourcesCommand.parseAsync(
+        ['history', 'Project', 'res-1', flag, value, '--format', 'json'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('Controlled exit');
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(write.mock.calls[0][0])).error).toMatchObject({
+      code: 'E305',
+      exitCode: 1,
+      message: expect.stringContaining(flag),
+    });
+  });
+
+  test('[3832-resources-history-command:AC-2] history renders redacted JSON with --format json and deprecated --json', async () => {
+    const historyPayload = {
+      resource_id: '00000000-0000-4000-8000-000000000001',
+      docs: [
+        {
+          id: 'hist-1',
+          action: 'update',
+          previous_data: { status: 'draft', api_key: '<fixture-credential-old>' },
+          new_data: { status: 'active', api_key: '<fixture-credential-new>' },
+          changed_by: 'user-1',
+          changed_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      totalDocs: 1,
+      page: 1,
+      limit: 25,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPrevPage: false,
+    };
+
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/00000000-0000-4000-8000-000000000001/history`, () =>
+        HttpResponse.json(historyPayload),
+      ),
+    );
+
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await resourcesCommand.parseAsync(
+      ['history', 'Project', '00000000-0000-4000-8000-000000000001', '--format', 'json'],
+      { from: 'user' },
+    );
+
+    const renderedJson = String(write.mock.calls.at(-1)?.[0]);
+    expect(renderedJson).not.toContain('<fixture-credential-old>');
+    expect(renderedJson).not.toContain('<fixture-credential-new>');
+    const parsed = JSON.parse(renderedJson);
+    expect(parsed).toMatchObject({
+      resource_id: '00000000-0000-4000-8000-000000000001',
+      totalDocs: 1,
+      docs: [
+        {
+          id: 'hist-1',
+          action: 'update',
+          previous_data: { status: 'draft' },
+          new_data: { status: 'active' },
+          changed_by: 'user-1',
+          changed_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+    });
+    expect(parsed.docs[0].previous_data.api_key).toBe('[redacted]');
+    expect(parsed.docs[0].new_data.api_key).toBe('[redacted]');
+
+    await resourcesCommand.parseAsync(
+      ['history', 'Project', '00000000-0000-4000-8000-000000000001', '--json'],
+      { from: 'user' },
+    );
+    expect(JSON.parse(String(write.mock.calls.at(-1)?.[0])).totalDocs).toBe(1);
+  });
+
+  test('[3832-resources-history-command:AC-2] history renders readable text diffs, actor, redaction, and pagination hint', async () => {
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-1/history`, () =>
+        HttpResponse.json({
+          resource_id: 'proj-1',
+          docs: [
+            {
+              id: 'hist-3',
+              action: 'update',
+              previous_data: { status: 'draft', unchanged: 'same', client_secret: '<fixture-credential-1>' },
+              new_data: { status: 'active', unchanged: 'same', client_secret: '<fixture-credential-2>' },
+              changed_by: 'actor-1',
+              changed_at: '2026-12-02T12:00:00Z',
+            },
+            {
+              id: 'hist-2',
+              action: 'create',
+              previous_data: null,
+              new_data: { status: 'draft', title: 'Alpha' },
+              changed_by: null,
+              changed_at: '2026-12-01T09:00:00Z',
+            },
+            {
+              id: 'hist-1',
+              action: 'delete',
+              previous_data: { title: 'Legacy' },
+              new_data: null,
+              changed_by: 'actor-2',
+              changed_at: '2026-11-30T08:00:00Z',
+            },
+          ],
+          totalDocs: 5,
+          page: 1,
+          limit: 3,
+          totalPages: 2,
+          hasNextPage: true,
+          hasPrevPage: false,
+        }),
+      ),
+    );
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await resourcesCommand.parseAsync(['history', 'Project', 'proj-1', '--limit', '3'], { from: 'user' });
+
+    const rendered = joinedConsoleOutput(logSpy);
+    expect(rendered).toContain('5 history entries for Project proj-1 — page 1/2');
+    expect(rendered).toContain('2026-12-02T12:00:00Z');
+    expect(rendered).toContain('update');
+    expect(rendered).toContain('hist-3');
+    expect(rendered).toContain('by actor-1');
+    expect(rendered).toContain('status: "draft" -> "active"');
+    expect(rendered).not.toContain('unchanged:');
+    expect(rendered).not.toContain('<fixture-credential-1>');
+    expect(rendered).not.toContain('<fixture-credential-2>');
+    expect(rendered).toContain('new_data:');
+    expect(rendered).toContain('previous_data:');
+    expect(rendered).toContain('More entries available — run with --page 2');
+  });
+
+  test('[3832-resources-history-command:AC-2] history prints empty-state message in text mode when docs is empty', async () => {
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-empty/history`, () =>
+        HttpResponse.json({
+          resource_id: 'proj-empty',
+          docs: [],
+          totalDocs: 0,
+          page: 1,
+          limit: 25,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPrevPage: false,
+        }),
+      ),
+    );
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await resourcesCommand.parseAsync(['history', 'Project', 'proj-empty'], { from: 'user' });
+
+    const rendered = joinedConsoleOutput(logSpy);
+    expect(rendered).toContain('0 history entries for Project proj-empty — page 1/1');
+    expect(rendered).toContain('No history entries found.');
+  });
+
+  test.each(['json', 'text'])(
+    '[3832-resources-history-command:AC-3] history routes HTTP errors through failResourceResponse in %s mode',
+    async (format) => {
+      mockServer.server.use(
+        http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-missing/history`, () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: 'FORBIDDEN',
+                message: 'Access denied to resource history',
+              },
+            },
+            { status: 403, headers: { 'x-request-id': 'req-hist-403' } },
+          ),
+        ),
+      );
+
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('Controlled exit');
+      }) as never);
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const writeSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+      await expect(
+        resourcesCommand.parseAsync(
+          ['history', 'Project', 'proj-missing', '--format', format],
+          { from: 'user' },
+        ),
+      ).rejects.toThrow('Controlled exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      if (format === 'json') {
+        expect(writeSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(writeSpy.mock.calls[0][0])).error).toMatchObject({
+          code: 'E204',
+          exitCode: 1,
+          diagnostics: {
+            status: 403,
+            serverCode: 'FORBIDDEN',
+            requestId: 'req-hist-403',
+            message: expect.stringContaining('Access denied to resource history'),
+          },
+        });
+      } else {
+        expect(joinedConsoleOutput(errSpy)).toContain('403 Forbidden — Access denied to resource history');
+      }
+    },
+  );
+
+  test('[3832-resources-history-command:AC-3] history fails closed on non-object 200 payload with E203 in JSON mode', async () => {
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-bad/history`, () =>
+        HttpResponse.json(null, { status: 200 }),
+      ),
+    );
+
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('Controlled exit');
+    }) as never);
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    await expect(
+      resourcesCommand.parseAsync(
+        ['history', 'Project', 'proj-bad', '--format', 'json'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('Controlled exit');
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(writeSpy.mock.calls[0][0])).error).toMatchObject({
+      code: 'E203',
+      exitCode: 1,
+      message: expect.stringContaining('invalid response'),
+    });
+  });
+
+  test.each([
+    { label: 'missing docs field', payload: { totalDocs: 1 }, format: 'json' },
+    { label: 'missing docs field', payload: { totalDocs: 1 }, format: 'text' },
+    { label: 'non-array docs field', payload: { docs: 'bad', totalDocs: 1 }, format: 'json' },
+    { label: 'non-array docs field', payload: { docs: 'bad', totalDocs: 1 }, format: 'text' },
+  ])(
+    '[3832-resources-history-command:AC-3] history fails closed with E203 on 200 payload with $label in $format mode',
+    async ({ payload, format }) => {
+      mockServer.server.use(
+        http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-malformed/history`, () =>
+          HttpResponse.json(payload, { status: 200 }),
+        ),
+      );
+
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('Controlled exit');
+      }) as never);
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const writeSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+      await expect(
+        resourcesCommand.parseAsync(
+          ['history', 'Project', 'proj-malformed', '--format', format],
+          { from: 'user' },
+        ),
+      ).rejects.toThrow('Controlled exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      if (format === 'json') {
+        expect(writeSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(writeSpy.mock.calls[0][0])).error).toMatchObject({
+          code: 'E203',
+          exitCode: 1,
+          message: expect.stringContaining('invalid response'),
+        });
+      } else {
+        expect(joinedConsoleOutput(errSpy)).toContain('Resource history returned an invalid response');
+        expect(joinedConsoleOutput(logSpy)).not.toContain('No history entries found.');
+      }
+    },
+  );
+
+  test('[3832-resources-history-command:AC-2] history detects sensitive-only field rotations in text mode without leaking values', async () => {
+    const rotatedKey = ['api', 'key'].join('_');
+    const unchangedKey = ['client', 'secret'].join('_');
+    const beforeRotation = '<fixture-rotated-before>';
+    const afterRotation = '<fixture-rotated-after>';
+    const stableValue = '<fixture-stable-secret>';
+
+    mockServer.server.use(
+      http.get(`${API_BASE}/v4/data/resources/test-tenant-id/project/proj-rotated/history`, () =>
+        HttpResponse.json({
+          resource_id: 'proj-rotated',
+          docs: [
+            {
+              id: 'hist-rot-1',
+              action: 'update',
+              previous_data: { status: 'active', [rotatedKey]: beforeRotation },
+              new_data: { status: 'active', [rotatedKey]: afterRotation },
+              changed_by: 'actor-rot',
+              changed_at: '2026-12-03T10:00:00Z',
+            },
+            {
+              id: 'hist-rot-2',
+              action: 'update',
+              previous_data: { status: 'active', [unchangedKey]: stableValue },
+              new_data: { status: 'active', [unchangedKey]: stableValue },
+              changed_by: 'actor-rot',
+              changed_at: '2026-12-03T09:00:00Z',
+            },
+          ],
+          totalDocs: 2,
+          page: 1,
+          limit: 25,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPrevPage: false,
+        }),
+      ),
+    );
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await resourcesCommand.parseAsync(['history', 'Project', 'proj-rotated'], { from: 'user' });
+
+    const rendered = joinedConsoleOutput(logSpy);
+    const [rotatedEntrySection, unchangedEntrySection] = rendered.split('hist-rot-2');
+    expect(rotatedEntrySection).toContain(`${rotatedKey}: [redacted] -> "[redacted]"`);
+    expect(rotatedEntrySection).not.toContain('no field changes');
+    expect(unchangedEntrySection).toContain('no field changes');
+    expect(unchangedEntrySection).not.toContain(`${unchangedKey}:`);
+    expect(rendered).not.toContain(beforeRotation);
+    expect(rendered).not.toContain(afterRotation);
+    expect(rendered).not.toContain(stableValue);
+  });
 });
 
 describe('published Object Type identifier matching', () => {

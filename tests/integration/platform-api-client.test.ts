@@ -337,6 +337,7 @@ describe('QA resource operations require their actual route shape', () => {
     equivalent?: string[] }[] = [
     { command: 'eai resources list', invoke: (client, type) => client.listResources(type) },
     { command: 'eai resources get', invoke: (client, type) => client.getResource(type, 'owned-id') },
+    { command: 'eai resources history', invoke: (client, type) => client.getResourceHistory(type, 'owned-id') },
     { command: 'eai resources create', invoke: (client, type) => client.createResource(type, { value: 0 }) },
     { command: 'eai resources update', invoke: (client, type) => client.updateResource(type, 'owned-id', { value: 0 }, 1) },
     { command: 'eai resources delete', invoke: (client, type) => client.deleteResource(type, 'owned-id') },
@@ -421,6 +422,9 @@ describe('QA resource operations require their actual route shape', () => {
     ['list', 'GET', '/storage'], ['list', 'GET', '/metering'],
     ['get', 'GET', '/owned-resource/owned-id/files/document'],
     ['get', 'GET', '/owned-resource/%73tream'],
+    ['history', 'GET', '/owned-resource/owned-id'],
+    ['history', 'POST', '/owned-resource/owned-id/history'],
+    ['history', 'GET', '/owned-resource/owned-id/files/document'],
     ['update', 'PATCH', '/owned-resource/owned-id'],
     ['delete', 'DELETE', '/owned-resource/batch/delete'],
     ['batch-delete', 'DELETE', '/owned-resource/batch/delete'],

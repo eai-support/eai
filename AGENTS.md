@@ -17,7 +17,7 @@ TypeScript (strict, ESM), Node, Commander.js, npm, Vitest. Do not use the worksp
 ## Key Structure
 
 - `src/index.ts` program entry; `src/commands/` one module per command (init, dev, login, whoami, tenant,
-  types, resources, deploy, verify, gofer, template, update, eai-managed-*); `src/lib/` shared modules
+  types, resources [including `history`], deploy, verify, gofer, template, update, eai-managed-*); `src/lib/` shared modules
   (`api.ts` PlatformAPIClient, `auth.ts` Entra CIAM, `config.ts`, `error-codes.ts`, `output.ts`,
   `gofer-refresh.ts`, `update-check.ts`, `schema-builder.ts`).
 - `tests/unit`, `tests/integration`; `docs-site/` Docusaurus site published from `.tech-docs`;

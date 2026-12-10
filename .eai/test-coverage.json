@@ -690,6 +690,33 @@
             "backend"
           ],
           "required_deployed_contracts": []
+        },
+        {
+          "id": "3832-resources-history-command",
+          "description": "eai resources history <type> <id> reads paginated resource audit history from PublicAPI v4 with --tenant-id, --page, --limit, text/JSON output, redaction, and failResourceResponse error envelopes.",
+          "owned_paths": [
+            "src/commands/resources.ts",
+            "src/lib/api.ts",
+            "specs/3832-resources-history-command.md",
+            "tests/integration/resources-command.test.ts",
+            "tests/integration/resources.test.ts",
+            "tests/integration/platform-api-client.test.ts",
+            "scripts/eai-full-e2e-smoke.cjs",
+            "scripts/cli-qa-execution-scope.cjs"
+          ],
+          "required_repo_tests": [
+            "tests/integration/resources-command.test.ts",
+            "tests/integration/resources.test.ts",
+            "tests/integration/platform-api-client.test.ts",
+            "tests/integration/full-e2e-smoke.test.ts"
+          ],
+          "required_ci_checks": [
+            "ci/eai-cli-tests"
+          ],
+          "required_cross_service_surfaces": [
+            "backend"
+          ],
+          "required_deployed_contracts": []
         }
       ]
     }

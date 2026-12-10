@@ -94,6 +94,7 @@ function primaryTransportMatches(command, observed) {
     if (action === 'get' || action === 'update' || action === 'delete') return parts.length === 2
       && observed.method === { get: 'GET', update: 'PUT', delete: 'DELETE' }[action]
       && !(action === 'get' && decoded[1] === 'stream');
+    if (action === 'history') return parts.length === 3 && parts[2] === 'history' && observed.method === 'GET';
     if (['batch-create', 'batch-import', 'batch-update', 'batch-delete'].includes(action))
       return observed.method === 'POST' && parts.length === 3 && parts[1] === 'batch' && parts[2] === action.slice(6);
     if (action === 'aggregate') return observed.method === 'POST' && parts.length === 2 && parts[1] === 'aggregate';
