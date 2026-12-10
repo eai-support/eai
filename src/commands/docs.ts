@@ -107,6 +107,22 @@ function readFailure(error: unknown): Record<string, unknown> {
     error: { code: error instanceof ContentUnderstandingError ? error.code : 'DOC_REQUEST_FAILED',
       message: error instanceof Error ? error.message : 'Document read failed.' } };
 }
+function normalizeDocumentGetError(
+  error: unknown,
+  documentId: string,
+  options: DocumentReadOptions,
+): unknown {
+  if (!(error instanceof ContentUnderstandingError)) return error;
+  const isMissingJobId = error.code === 'DOCUMENT_JOB_ID_REQUIRED';
+  const isLegacyMissingPlanningType = !options.jobId
+    && error.code === 'PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED'
+    && error.message.includes('planning-application-document');
+  if (!isMissingJobId && !isLegacyMissingPlanningType) return error;
+
+  const tenantFlag = options.tenantId ? ` --tenant-id ${options.tenantId}` : '';
+  const message = `Business documents require a job ID. Re-run with --job-id <jobId>: eai docs get ${documentId} --job-id <jobId>${tenantFlag}`;
+  return new ContentUnderstandingError('DOCUMENT_JOB_ID_REQUIRED', message, undefined, error.status);
+}
 function printRead(options: DocumentReadOptions, result: Record<string, unknown>): void {
   if (options.format === 'json') out.json(result);
   else if (result.ok !== true) out.error(isRecord(result.error) && typeof result.error.message === 'string' ? result.error.message : 'Document read failed.');
@@ -202,7 +218,7 @@ docsCommand.command('get <documentId>').description('Read the persisted document
           message: failed ? 'Persisted document processing failed; inspect its analysis results.'
             : 'Persisted document processing is incomplete. Poll the original job and read this document again; do not re-upload.',
           documentId, ...(options.jobId ? { jobId: options.jobId } : {}) } } : {}) });
-    } catch (error) { printRead(options, { ...readFailure(error), documentId, ...(options.jobId ? { jobId: options.jobId } : {}) }); }
+    } catch (error) { printRead(options, { ...readFailure(normalizeDocumentGetError(error, documentId, options)), documentId, ...(options.jobId ? { jobId: options.jobId } : {}) }); }
   });
 
 // ─── eai docs upload ─────────────────────────────────────────────────────

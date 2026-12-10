@@ -48,8 +48,8 @@ describe('PlatformAPIClient.classifyDocument', () => {
 
   beforeEach(async () => {
     for (const command of docsCommand.commands) {
-      for (const field of ['tenantId', 'storageTarget', 'businessRequestId', 'planningApplicationId', 'verticalKey', 'workflowKey']) {
-        command.setOptionValue(field, undefined);
+      for (const option of command.options) {
+        command.setOptionValue(option.attributeName(), option.defaultValue);
       }
     }
     originalCwd = process.cwd();
@@ -386,5 +386,151 @@ describe('PlatformAPIClient.classifyDocument', () => {
 
     expect(message).toBe('VALIDATION_ERROR: body.storagePath: Field required');
     expect(message).not.toContain('tax-file-secret');
+  });
+
+  describe('docs get missing job-id remediation', () => {
+    const cases = [
+      {
+        label: 'DOCUMENT_JOB_ID_REQUIRED',
+        status: 400,
+        body: {
+          error: 'DOCUMENT_JOB_ID_REQUIRED',
+          message: 'Reading a business document record requires job_id.',
+        },
+      },
+      {
+        label: 'legacy nested PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED',
+        status: 404,
+        body: {
+          error: {
+            code: 'PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED',
+            message: "Passive ResourceAPI schema does not include Object Type 'planning-application-document' for tenant tenant-one",
+          },
+        },
+      },
+      {
+        label: 'legacy flat PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED',
+        status: 404,
+        body: {
+          error: 'PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED',
+          message: "Passive ResourceAPI schema does not include Object Type 'planning-application-document'",
+        },
+      },
+    ] as const;
+
+    test.each(cases)(
+      '3825-cli-docs-get-job-id-hint:AC-1 prints --job-id remediation in json and text output for $label',
+      async ({ status, body }) => {
+        const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+        process.chdir(project);
+        mockServer.server.use(
+          http.get('https://test-api.example.com/v4/data/documents/records/doc-123', ({ request }) => {
+            expect(new URL(request.url).searchParams.get('job_id')).toBeNull();
+            return HttpResponse.json(body, { status });
+          }),
+        );
+
+        const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+        await docsCommand.parseAsync(['get', 'doc-123', '--tenant-id', 'tenant-one', '--format', 'json'], { from: 'user' });
+        expect(process.exitCode).toBe(1);
+        const jsonResult = JSON.parse(stdout.mock.calls.flat().join('')) as {
+          ok: boolean;
+          status: number;
+          documentId: string;
+          error: { code: string; message: string };
+        };
+        expect(jsonResult).toMatchObject({
+          ok: false,
+          status,
+          documentId: 'doc-123',
+          error: {
+            code: 'DOCUMENT_JOB_ID_REQUIRED',
+          },
+        });
+        expect(jsonResult.error.message).toContain('--job-id <jobId>');
+        expect(jsonResult.error.message).toContain('eai docs get doc-123 --job-id <jobId> --tenant-id tenant-one');
+
+        process.exitCode = 0;
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+        await docsCommand.parseAsync(['get', 'doc-123', '--tenant-id', 'tenant-one', '--format', 'text'], { from: 'user' });
+        expect(process.exitCode).toBe(1);
+        const textOutput = stderr.mock.calls.flat().join(' ');
+        expect(textOutput).toContain('--job-id <jobId>');
+        expect(textOutput).toContain('eai docs get doc-123 --job-id <jobId> --tenant-id tenant-one');
+      },
+    );
+
+    test.each([
+      {
+        name: 'missing planning type when --job-id was already provided',
+        args: ['get', 'doc-123', '--tenant-id', 'tenant-one', '--job-id', 'job-planning', '--format', 'json'],
+        message: "Passive ResourceAPI schema does not include Object Type 'planning-application-document'",
+      },
+      {
+        name: 'missing non-planning type when --job-id was omitted',
+        args: ['get', 'doc-123', '--tenant-id', 'tenant-one', '--format', 'json'],
+        message: "Passive ResourceAPI schema does not include Object Type 'business-document'",
+      },
+    ])(
+      '3825-cli-docs-get-job-id-hint:AC-2 preserves PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED for $name',
+      async ({ args, message }) => {
+        const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+        process.chdir(project);
+        mockServer.server.use(
+          http.get('https://test-api.example.com/v4/data/documents/records/doc-123', () =>
+            HttpResponse.json({ error: { code: 'PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED', message } }, { status: 404 }),
+          ),
+        );
+
+        const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+        await docsCommand.parseAsync(args, { from: 'user' });
+        expect(process.exitCode).toBe(1);
+        expect(JSON.parse(stdout.mock.calls.flat().join(''))).toMatchObject({
+          ok: false,
+          status: 404,
+          error: {
+            code: 'PASSIVE_SCHEMA_OBJECT_TYPE_NOT_PROVISIONED',
+            message,
+          },
+        });
+      },
+    );
+
+    test('3825-cli-docs-get-job-id-hint:AC-2 preserves normal docs get reads with and without --job-id', async () => {
+      const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+      process.chdir(project);
+      mockServer.server.use(
+        http.get('https://test-api.example.com/v4/data/documents/records/doc-123', ({ request }) => {
+          const jobId = new URL(request.url).searchParams.get('job_id');
+          return HttpResponse.json({
+            documentId: 'doc-123',
+            tenantId: 'tenant-one',
+            storageTarget: 'resourceapi',
+            processingStatus: 'completed',
+            ...(jobId ? { jobId } : {}),
+          });
+        }),
+      );
+
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      process.exitCode = 0;
+      await docsCommand.parseAsync(['get', 'doc-123', '--tenant-id', 'tenant-one', '--job-id', 'job-123', '--format', 'json'], { from: 'user' });
+      expect(process.exitCode).toBe(0);
+      expect(JSON.parse(stdout.mock.calls.flat().join(''))).toMatchObject({
+        ok: true,
+        status: 200,
+        body: { documentId: 'doc-123', jobId: 'job-123', processingStatus: 'completed' },
+      });
+
+      stdout.mockClear();
+      process.exitCode = 0;
+      await docsCommand.parseAsync(['get', 'doc-123', '--tenant-id', 'tenant-one', '--format', 'json'], { from: 'user' });
+      expect(process.exitCode).toBe(0);
+      expect(JSON.parse(stdout.mock.calls.flat().join(''))).toMatchObject({
+        ok: true,
+        status: 200,
+        body: { documentId: 'doc-123', processingStatus: 'completed' },
+      });
+    });
   });
 });
