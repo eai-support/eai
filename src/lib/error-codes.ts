@@ -8,6 +8,7 @@
  * - E300-E399: Validation errors (invalid schema, missing field)
  */
 
+import { findGuidanceByCode } from './error-guidance/catalog.js';
 import { findGuidance } from './error-guidance/match.js';
 import type { ErrorGuidance } from './error-guidance/types.js';
 import { guidanceToJSON, formatGuidanceText } from './error-guidance/render.js';
@@ -201,6 +202,20 @@ export interface FormatErrorOptions {
   readonly guidance?: ErrorGuidance | null;
 }
 
+function resolveErrorGuidance(
+  code: ErrorCode,
+  context?: Record<string, string>,
+  options?: FormatErrorOptions,
+): ErrorGuidance | undefined {
+  if (options?.guidance !== undefined) {
+    return options.guidance ?? undefined;
+  }
+  if (code === ErrorCode.E205) {
+    return findGuidance({ code, message: context?.details });
+  }
+  return findGuidanceByCode(code);
+}
+
 /**
  * Format error for text output
  */
@@ -209,9 +224,7 @@ export function formatError(
   context?: Record<string, string>,
   options?: FormatErrorOptions,
 ): string {
-  const guidance = options?.guidance !== undefined
-    ? (options.guidance ?? undefined)
-    : findGuidance({ code, message: context?.details });
+  const guidance = resolveErrorGuidance(code, context, options);
   if (guidance) {
     return formatGuidanceText(guidance, context);
   }
@@ -234,9 +247,7 @@ export function formatErrorJSON(
   const def = errorCatalog[code];
   const message = interpolate(def.message, context);
   const suggestion = interpolate(def.suggestion, context);
-  const guidance = options?.guidance !== undefined
-    ? (options.guidance ?? undefined)
-    : findGuidance({ code, message: context?.details });
+  const guidance = resolveErrorGuidance(code, context, options);
 
   // The deployed JSON contract pins these keys; the person-facing support hint belongs on text stderr.
   return {
