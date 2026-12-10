@@ -9,6 +9,8 @@
  */
 
 import { findGuidanceByCode } from './error-guidance/catalog.js';
+import { findGuidance } from './error-guidance/match.js';
+import type { ErrorGuidance } from './error-guidance/types.js';
 import { guidanceToJSON, formatGuidanceText } from './error-guidance/render.js';
 import { recordSupportError } from './support-context.js';
 import { redactSupportBundle, redactSupportText } from './support-redaction.js';
@@ -42,6 +44,7 @@ export enum ErrorCode {
   E261 = 'E261',
   E262 = 'E262',
   E270 = 'E270',
+  E277 = 'E277',
   E280 = 'E280',
 
   // E300-E399: Validation errors
@@ -152,6 +155,10 @@ export const errorCatalog: Record<ErrorCode, Omit<ErrorDefinition, 'code'>> = {
     message: 'Object Type is not published for the active workspace',
     suggestion: 'Run `eai resources schema --format json`, then `eai types seed` if the type is missing',
   },
+  [ErrorCode.E277]: {
+    message: 'Resource version conflict: {details}',
+    suggestion: 'Fetch the current record with `eai resources get <type> <id> --format json` and retry with the latest `--version`',
+  },
   [ErrorCode.E280]: {
     message: 'Workflow runtime binding requires operator assistance',
     suggestion: 'Run `eai workflow status <workflow-key> --format json`, then `eai workflow request <workflow-key> --reason "<reason>"` if status is operator_required',
@@ -191,14 +198,33 @@ function interpolate(template: string, context?: Record<string, string>): string
   }, template);
 }
 
+export interface FormatErrorOptions {
+  readonly guidance?: ErrorGuidance | null;
+}
+
+function resolveErrorGuidance(
+  code: ErrorCode,
+  context?: Record<string, string>,
+  options?: FormatErrorOptions,
+): ErrorGuidance | undefined {
+  if (options?.guidance !== undefined) {
+    return options.guidance ?? undefined;
+  }
+  if (code === ErrorCode.E205) {
+    return findGuidance({ code, message: context?.details });
+  }
+  return findGuidanceByCode(code);
+}
+
 /**
  * Format error for text output
  */
 export function formatError(
   code: ErrorCode,
   context?: Record<string, string>,
+  options?: FormatErrorOptions,
 ): string {
-  const guidance = findGuidanceByCode(code);
+  const guidance = resolveErrorGuidance(code, context, options);
   if (guidance) {
     return formatGuidanceText(guidance, context);
   }
@@ -216,11 +242,12 @@ export function formatError(
 export function formatErrorJSON(
   code: ErrorCode,
   context?: Record<string, string>,
+  options?: FormatErrorOptions,
 ): object {
   const def = errorCatalog[code];
   const message = interpolate(def.message, context);
   const suggestion = interpolate(def.suggestion, context);
-  const guidance = findGuidanceByCode(code);
+  const guidance = resolveErrorGuidance(code, context, options);
 
   // The deployed JSON contract pins these keys; the person-facing support hint belongs on text stderr.
   return {

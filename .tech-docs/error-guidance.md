@@ -32,6 +32,7 @@ are explicitly listed, and stop when a stop condition matches.
 | `E270` | `object_type_not_published` | Object Type is not published for the active workspace. |
 | `E275` | `resource_search_embedding_required` | Semantic resource search is not ready for this workspace. |
 | `E276` | `resource_mutation_contract_invalid` | The PublicAPI v4 resource mutation contract is invalid. |
+| `E277` | `resource_version_conflict` | Resource version conflict; the record changed before this update ran. |
 | `E280` | `workflow_operator_required` | Workflow runtime binding requires operator assistance. |
 | `E244` | `tenant_data_install_no_match` | workspace data/schema setup is not fully provisioned. |
 | `E251` | `subscription_inactive` | The workspace subscription is not active, so new capabilities cannot be provisioned. |
@@ -635,6 +636,40 @@ None.
 - HTTP status
 - server error code
 - request ID
+
+## E277: Resource version conflict; the record changed before this update ran.
+
+| Field | Value |
+| --- | --- |
+| Reason | `resource_version_conflict` |
+| Category | `resource_data` |
+| Severity | `error` |
+
+### Why This Might Happen
+
+- Optimistic locking rejected the update because the supplied --version is older than the stored resource version.
+- Another writer or a resource action updated the record after you last read it.
+- Reusing the stale --version will fail again until you read the latest record and version.
+
+### Diagnostics
+
+- `eai resources get <type> <id> --format json` (read-only) — Fetch the current record data and latest version before retrying.
+
+### Fixes
+
+- `eai resources update <type> <id> --data '<json>' --version <current-version>` (changes state) — Retry the full replacement update using the latest version from eai resources get. Run after merging any concurrent changes into your replacement --data payload.
+
+### Stop Conditions
+
+- The refreshed version still returns a 409 version conflict because another writer is actively modifying the record.
+- The resource was deleted or permission changed between the read and retry.
+
+### Escalation Evidence
+
+- resource type and ID (no secrets)
+- HTTP status
+- request ID
+- CLI version
 
 ## E280: Workflow runtime binding requires operator assistance.
 

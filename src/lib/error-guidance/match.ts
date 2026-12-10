@@ -184,15 +184,21 @@ function tailorTenantAppAuthorizationGuidance(
   };
 }
 
+function isResourceOperation(operation: string | undefined): boolean {
+  const normalized = normalize(operation).trim();
+  return normalized.startsWith('resources.') || normalized.startsWith('eai resources');
+}
+
 export function findGuidance(input: GuidanceLookupInput): ErrorGuidance | undefined {
-  let guidance: ErrorGuidance | undefined;
-  if (input.code) {
-    guidance = findGuidanceByCode(input.code);
-  }
+  const codeGuidance = input.code ? findGuidanceByCode(input.code) : undefined;
+  let guidance = codeGuidance && codeGuidance.code !== 'E205' ? codeGuidance : undefined;
   if (!guidance && input.reasonCode) {
     guidance = findGuidanceByCodeOrReason(input.reasonCode);
   }
   guidance ??= listErrorGuidance().find((entry) => matchEntry(entry, input));
+  if (!guidance && codeGuidance?.code === 'E205' && !isResourceOperation(input.operation) && input.status !== 409) {
+    guidance = codeGuidance;
+  }
   if (!guidance) return undefined;
   const tailored = tailorResourceMutationGuidance(guidance, input.operation);
   return tailorTenantAppAuthorizationGuidance(tailored, input.operation);

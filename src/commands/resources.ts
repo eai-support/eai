@@ -270,14 +270,25 @@ export async function failResourceResponse(res: Response, format: string, spinne
   }
   const payload: unknown = await res.json().catch(() => undefined);
   const extracted = extractErrorPayload(payload);
+  const serverCode = extracted.serverCode ?? extracted.code;
+  const guidance = findGuidance({
+    operation,
+    status: res.status,
+    code: extracted.code,
+    reasonCode: extracted.reasonCode,
+    serverCode,
+    message: extracted.message || res.statusText,
+  });
   const code = res.status === 403 ? ErrorCode.E204
-    : res.status === 409 ? ErrorCode.E205
+    : res.status === 409
+      ? (guidance?.code === ErrorCode.E277 ? ErrorCode.E277 : ErrorCode.E205)
       : res.status === 400 || res.status === 422 ? ErrorCode.E302 : ErrorCode.E203;
   const message = redactSupportText(extracted.message?.slice(0, 1000) || `${res.status} ${res.statusText}`);
-  const envelope = formatErrorJSON(code, { details: message }) as { error: Record<string, unknown> };
+  const envelope = formatErrorJSON(code, { details: message }, {
+    guidance: guidance ?? (code === ErrorCode.E205 ? null : undefined),
+  }) as { error: Record<string, unknown> };
   const requestId = safeSupportReference(res.headers.get('x-request-id'))
     ?? safeSupportReference(res.headers.get('x-correlation-id'));
-  const serverCode = extracted.serverCode ?? extracted.code;
   const fields = extractResourceValidationIssues(payload);
   out.json(redactSupportBundle({ error: { ...envelope.error, diagnostics: {
     status: res.status,
@@ -310,7 +321,7 @@ async function formatResponseError(res: Response, operation?: string): Promise<s
       status: res.status,
       code: errorPayload.code,
       reasonCode: errorPayload.reasonCode,
-      serverCode: errorPayload.serverCode,
+      serverCode: errorPayload.serverCode ?? errorPayload.code,
       message: message || res.statusText,
     });
   } catch {
@@ -645,7 +656,7 @@ resourcesCommand
       const spinner = makeSpinner(options.format, `Batch updating ${type}...`);
       const res = await ctx.client.batchUpdateResources(type, items);
       if (!res.ok) {
-        failCommand(spinner, `${res.status} ${res.statusText}`);
+        await failResourceResponse(res, options.format, spinner, 'resources.batch-update');
         process.exit(1);
       }
       const data = await res.json();
