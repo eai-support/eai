@@ -8,6 +8,7 @@ import chalk from 'chalk';
 import { parseApiError, validateDocumentUploadContext, type DocumentUploadContext } from '../lib/api.js';
 import { makeSpinner, resolveCommandContext } from '../lib/context.js';
 import * as out from '../lib/output.js';
+import { normalizeCredentialKey } from '../lib/support-redaction.js';
 import { isRecord } from '../lib/utils.js';
 import { ContentUnderstandingError } from '../lib/content-understanding-manifest.js';
 import { readContentUnderstandingResponse, requireWaitTimeout } from '../lib/content-understanding-client.js';
@@ -57,11 +58,213 @@ interface BatchJobResponse {
   };
 }
 
-export async function readResponseError(response: Response): Promise<string> {
+export interface DocumentErrorDocument {
+  readonly documentId?: string;
+  readonly filename?: string;
+  readonly status?: string;
+  readonly error: string;
+}
+
+export interface DocumentResponseError {
+  readonly code?: string;
+  readonly message: string;
+  readonly documents: readonly DocumentErrorDocument[];
+  readonly supportedExtensions: readonly string[];
+  readonly supportedContentTypes: readonly string[];
+  readonly acceptedFormats: readonly string[];
+}
+
+function sanitizeUpstreamText(value: string): string {
+  return out.redactSensitiveText(normalizeCredentialKey(value)).trim();
+}
+
+function readBoundedString(value: unknown, maxLength = 512): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const sanitized = sanitizeUpstreamText(value);
+  return sanitized ? sanitized.slice(0, maxLength) : undefined;
+}
+
+function readStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const items: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const normalized = readBoundedString(entry, 200);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    items.push(normalized);
+    if (items.length >= 64) break;
+  }
+  return items;
+}
+
+function extractDocumentErrors(rawDocuments: unknown): DocumentErrorDocument[] {
+  if (!Array.isArray(rawDocuments)) return [];
+  const documents: DocumentErrorDocument[] = [];
+  for (const entry of rawDocuments) {
+    if (!isRecord(entry)) continue;
+    const error = readBoundedString(entry.error ?? entry.message);
+    if (!error) continue;
+    const documentId = readBoundedString(entry.documentId ?? entry.document_id, 256);
+    const filename = readBoundedString(entry.filename ?? entry.fileName, 256);
+    const status = readBoundedString(entry.status, 64);
+    documents.push({
+      ...(documentId ? { documentId } : {}),
+      ...(filename ? { filename } : {}),
+      ...(status ? { status } : {}),
+      error,
+    });
+    if (documents.length >= 64) break;
+  }
+  return documents;
+}
+
+function formatDocumentErrorSummary(doc: DocumentErrorDocument): string {
+  const label = doc.filename && doc.documentId
+    ? `${doc.filename} (${doc.documentId})`
+    : (doc.filename ?? doc.documentId);
+  return label ? `${label}: ${doc.error}` : doc.error;
+}
+
+function hasExplicitTopLevelMessage(body: Record<string, unknown>, payload: Record<string, unknown>): boolean {
+  return Boolean(
+    readBoundedString(payload.message)
+    || readBoundedString(body.detail)
+    || readBoundedString(payload.details)
+    || (isRecord(payload.details) && readBoundedString(payload.details.message))
+    || (Array.isArray(body.invalidFields) && body.invalidFields.length > 0)
+    || (Array.isArray(body.detail) && body.detail.length > 0),
+  );
+}
+
+export async function readDocumentErrorDetails(response: Response): Promise<DocumentResponseError> {
   const parsed = await parseApiError(response);
-  return [parsed.code, parsed.message]
+  const parsedCode = parsed.code ? sanitizeUpstreamText(parsed.code) || undefined : undefined;
+  const parsedMessage = sanitizeUpstreamText(parsed.message);
+  const fallbackMessage = sanitizeUpstreamText(response.statusText || `HTTP ${response.status}`);
+  const baseFormatted = [parsedCode, parsedMessage || fallbackMessage]
     .filter((value): value is string => Boolean(value))
     .join(': ');
+
+  if (response.status === 422 || !parsed.bodyText) {
+    return {
+      ...(parsedCode ? { code: parsedCode } : {}),
+      message: baseFormatted,
+      documents: [],
+      supportedExtensions: [],
+      supportedContentTypes: [],
+      acceptedFormats: [],
+    };
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(parsed.bodyText);
+  } catch {
+    return {
+      ...(parsedCode ? { code: parsedCode } : {}),
+      message: baseFormatted,
+      documents: [],
+      supportedExtensions: [],
+      supportedContentTypes: [],
+      acceptedFormats: [],
+    };
+  }
+
+  if (!isRecord(body)) {
+    return {
+      ...(parsedCode ? { code: parsedCode } : {}),
+      message: baseFormatted,
+      documents: [],
+      supportedExtensions: [],
+      supportedContentTypes: [],
+      acceptedFormats: [],
+    };
+  }
+
+  const payload = isRecord(body.detail) ? body.detail : body;
+  const code = parsedCode ?? readBoundedString(payload.error, 128);
+  const documents = extractDocumentErrors(payload.documents ?? body.documents);
+  const supportedExtensions = readStringArray(
+    payload.supportedExtensions ?? payload.supported_extensions ?? payload.allowedExtensions ?? payload.allowed_extensions,
+  );
+  const supportedContentTypes = readStringArray(
+    payload.supportedContentTypes ?? payload.supported_content_types ?? payload.allowedContentTypes ?? payload.allowed_content_types,
+  );
+  const acceptedFormats = readStringArray(
+    payload.acceptedFormats ?? payload.accepted_formats ?? payload.supportedFormats ?? payload.supported_formats ?? payload.allowedTypes ?? payload.allowed_types,
+  );
+
+  const explicitMessage = hasExplicitTopLevelMessage(body, payload);
+  const docSummaries = documents.map(formatDocumentErrorSummary);
+  const parts: string[] = [];
+  if (explicitMessage && parsedMessage) {
+    parts.push(parsedMessage);
+    for (let index = 0; index < documents.length; index += 1) {
+      if (!parsedMessage.includes(documents[index].error)) {
+        parts.push(docSummaries[index]);
+      }
+    }
+  } else if (docSummaries.length > 0) {
+    parts.push(docSummaries.join('; '));
+  } else if (parsedMessage) {
+    parts.push(parsedMessage);
+  } else if (fallbackMessage) {
+    parts.push(fallbackMessage);
+  }
+
+  let detailMessage = parts.join('; ');
+  const displayFormats = acceptedFormats.length > 0
+    ? acceptedFormats
+    : supportedExtensions.length > 0
+      ? supportedExtensions
+      : supportedContentTypes;
+  if (displayFormats.length > 0) {
+    const lowerDetail = detailMessage.toLowerCase();
+    if (!displayFormats.every((fmt) => lowerDetail.includes(fmt.toLowerCase()))) {
+      const formatList = `Accepted formats: ${displayFormats.join(', ')}`;
+      detailMessage = detailMessage ? `${detailMessage} (${formatList})` : formatList;
+    }
+  }
+
+  const message = [
+    code && !detailMessage.startsWith(`${code}:`) ? code : undefined,
+    detailMessage,
+  ].filter((value): value is string => Boolean(value)).join(': ');
+
+  return {
+    ...(code ? { code } : {}),
+    message,
+    documents,
+    supportedExtensions,
+    supportedContentTypes,
+    acceptedFormats,
+  };
+}
+
+export async function readResponseError(response: Response): Promise<string> {
+  return (await readDocumentErrorDetails(response)).message;
+}
+
+async function handleDocumentSubmissionFailure(res: Response, format?: string): Promise<void> {
+  const details = await readDocumentErrorDetails(res);
+  if (format === 'json') {
+    out.json({
+      ok: false,
+      status: res.status,
+      error: {
+        ...(details.code ? { code: details.code } : {}),
+        message: details.message,
+        ...(details.documents.length > 0 ? { documents: details.documents } : {}),
+        ...(details.supportedExtensions.length > 0 ? { supportedExtensions: details.supportedExtensions } : {}),
+        ...(details.supportedContentTypes.length > 0 ? { supportedContentTypes: details.supportedContentTypes } : {}),
+        ...(details.acceptedFormats.length > 0 ? { acceptedFormats: details.acceptedFormats } : {}),
+      },
+    });
+    process.exitCode = 1;
+    return;
+  }
+  throw new Error(details.message);
 }
 
 export const docsCommand = new Command('docs')
@@ -235,12 +438,8 @@ addUploadOptions(docsCommand
       const res = await client.uploadDocument(file, options);
 
       if (!res.ok) {
-        if (options.format === 'json') {
-          out.json({ ok: false, status: res.status, error: { message: await readResponseError(res) } });
-          process.exitCode = 1;
-          return;
-        }
-        throw new Error(await readResponseError(res));
+        await handleDocumentSubmissionFailure(res, options.format);
+        return;
       }
 
       const data = await res.json() as BatchJobResponse;
@@ -256,7 +455,7 @@ addUploadOptions(docsCommand
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (options.format === 'json') out.json({ ok: false, error: { message } });
-      else if (spinner) spinner.fail(message);
+      else if (spinner) spinner.fail(out.redactSensitiveText(message));
       else out.error(message);
       process.exitCode = 1;
     }
@@ -275,12 +474,8 @@ addUploadOptions(docsCommand
       const { client } = await resolveCommandContext({ tenantId: options.tenantId, interactive: !options.tenantId });
       const res = await client.classifyDocument(file, options);
       if (!res.ok) {
-        if (options.format === 'json') {
-          out.json({ ok: false, status: res.status, error: { message: await readResponseError(res) } });
-          process.exitCode = 1;
-          return;
-        }
-        throw new Error(await readResponseError(res));
+        await handleDocumentSubmissionFailure(res, options.format);
+        return;
       }
 
       const data = await res.json() as BatchJobResponse;
@@ -312,7 +507,7 @@ addUploadOptions(docsCommand
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (options.format === 'json') out.json({ ok: false, error: { message } });
-      else if (spinner) spinner.fail(message);
+      else if (spinner) spinner.fail(out.redactSensitiveText(message));
       else out.error(message);
       process.exitCode = 1;
     }
@@ -330,13 +525,13 @@ docsCommand
     try {
       const res = await client.indexDocument(documentId);
       if (!res.ok) {
-        spinner.fail(await readResponseError(res));
+        spinner.fail(out.redactSensitiveText(await readResponseError(res)));
         process.exit(1);
       }
 
       spinner.succeed(`Indexed document ${chalk.dim(documentId)} for RAG`);
     } catch (err) {
-      spinner.fail(err instanceof Error ? err.message : String(err));
+      spinner.fail(out.redactSensitiveText(err instanceof Error ? err.message : String(err)));
       process.exit(1);
     }
   });

@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PlatformAPIClient, validateDocumentUploadContext, type DocumentUploadContext } from '../../src/lib/api.js';
-import { docsCommand, readResponseError } from '../../src/commands/docs.js';
+import { docsCommand, readDocumentErrorDetails, readResponseError } from '../../src/commands/docs.js';
 import { createMockServer } from '../helpers/mock-server.js';
 import { createTestEnvironment, createTestProject, type TestEnvironment } from '../helpers/test-env.js';
 import { cleanupTestTokens, type TestContext, userIsLoggedIn } from '../helpers/setup-dsl.js';
@@ -532,5 +532,316 @@ describe('PlatformAPIClient.classifyDocument', () => {
         body: { documentId: 'doc-123', processingStatus: 'completed' },
       });
     });
+  });
+
+  test.each([
+    { command: 'classify', format: 'json' },
+    { command: 'classify', format: 'text' },
+    { command: 'upload', format: 'json' },
+    { command: 'upload', format: 'text' },
+  ] as const)(
+    '3828-docs-classify-error-details:AC-1 %s surfaces per-document error details in %s output',
+    async ({ command, format }) => {
+      const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+      process.chdir(project);
+      const filePath = join(env.dir, 'sample.pdf');
+      await writeFile(filePath, '%PDF-1.4\n%%EOF');
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      mockServer.server.use(http.post('https://test-api.example.com/v4/data/documents/upload', () =>
+        HttpResponse.json({
+          error: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+          acceptedJobs: 0,
+          documents: [
+            {
+              document_id: 'DOC-9001',
+              filename: 'sample.pdf',
+              status: 'failed',
+              error: 'Failed to initialize document analysis',
+            },
+          ],
+        }, { status: 503 })));
+
+      await docsCommand.parseAsync([
+        command, filePath, '--tenant-id', 'tenant-one',
+        '--vertical-key', 'business-docs', '--workflow-key', 'trust-review',
+        '--format', format,
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(1);
+      if (format === 'json') {
+        const result = JSON.parse(stdoutSpy.mock.calls.flat().join(''));
+        expect(result).toMatchObject({
+          ok: false,
+          status: 503,
+          error: {
+            code: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+            message: expect.stringContaining('Failed to initialize document analysis'),
+            documents: [
+              {
+                documentId: 'DOC-9001',
+                filename: 'sample.pdf',
+                status: 'failed',
+                error: 'Failed to initialize document analysis',
+              },
+            ],
+          },
+        });
+        expect(result.error.message).toContain('DOC-9001');
+      } else {
+        const textOutput = stderrSpy.mock.calls.flat().join('\n');
+        expect(textOutput).toContain('DOCUMENT_LIFECYCLE_NOT_ACCEPTED');
+        expect(textOutput).toContain('DOC-9001');
+        expect(textOutput).toContain('Failed to initialize document analysis');
+      }
+    },
+  );
+
+  test.each([
+    { command: 'classify', format: 'json' },
+    { command: 'classify', format: 'text' },
+    { command: 'upload', format: 'json' },
+    { command: 'upload', format: 'text' },
+  ] as const)(
+    '3828-docs-classify-error-details:AC-2 %s surfaces accepted formats for 415 rejections in %s output',
+    async ({ command, format }) => {
+      const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+      process.chdir(project);
+      const filePath = join(env.dir, 'notes.fixture');
+      await writeFile(filePath, 'fixture-content');
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      mockServer.server.use(http.post('https://test-api.example.com/v4/data/documents/upload', () =>
+        HttpResponse.json({
+          error: 'UNSUPPORTED_MEDIA_TYPE',
+          message: "Unsupported Media Type: File type '.fixture' not supported",
+          supportedExtensions: ['.docx', '.jpeg', '.jpg', '.pdf', '.png'],
+          supportedContentTypes: ['application/pdf', 'image/png'],
+        }, { status: 415 })));
+
+      await docsCommand.parseAsync([
+        command, filePath, '--tenant-id', 'tenant-one',
+        '--vertical-key', 'business-docs', '--workflow-key', 'trust-review',
+        '--format', format,
+      ], { from: 'user' });
+
+      expect(process.exitCode).toBe(1);
+      if (format === 'json') {
+        const result = JSON.parse(stdoutSpy.mock.calls.flat().join(''));
+        expect(result).toMatchObject({
+          ok: false,
+          status: 415,
+          error: {
+            code: 'UNSUPPORTED_MEDIA_TYPE',
+            message: expect.stringContaining('.pdf'),
+            supportedExtensions: ['.docx', '.jpeg', '.jpg', '.pdf', '.png'],
+            supportedContentTypes: ['application/pdf', 'image/png'],
+          },
+        });
+        expect(result.error.message).toContain('Accepted formats:');
+      } else {
+        const textOutput = stderrSpy.mock.calls.flat().join('\n');
+        expect(textOutput).toContain('UNSUPPORTED_MEDIA_TYPE');
+        expect(textOutput).toContain(".fixture");
+        expect(textOutput).toContain('Accepted formats: .docx, .jpeg, .jpg, .pdf, .png');
+      }
+    },
+  );
+
+  test('3828-docs-classify-error-details:AC-2 readResponseError formats detail envelopes, acceptedFormats, and avoids duplicate format lists while preserving 422 redaction', async () => {
+    const publicApi415 = await readResponseError(new Response(JSON.stringify({
+      error: 'UNSUPPORTED_MEDIA_TYPE',
+      message: "Unsupported Media Type: File type '.fixture' not supported. Allowed types: .docx, .jpeg, .jpg, .pdf, .png",
+      supportedExtensions: ['.docx', '.jpeg', '.jpg', '.pdf', '.png'],
+      supportedContentTypes: ['application/pdf'],
+    }), { status: 415 }));
+    expect(publicApi415).toBe(
+      "UNSUPPORTED_MEDIA_TYPE: Unsupported Media Type: File type '.fixture' not supported. Allowed types: .docx, .jpeg, .jpg, .pdf, .png",
+    );
+
+    const detail415 = await readResponseError(new Response(JSON.stringify({
+      detail: {
+        error: 'KB_UNSUPPORTED_FILE_TYPE',
+        message: 'Unsupported Knowledge Base file type',
+        acceptedFormats: ['.pdf', '.txt'],
+      },
+    }), { status: 415 }));
+    expect(detail415).toBe('KB_UNSUPPORTED_FILE_TYPE: Unsupported Knowledge Base file type (Accepted formats: .pdf, .txt)');
+
+    const docOnly503 = await readResponseError(new Response(JSON.stringify({
+      error: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+      acceptedJobs: 0,
+      documents: [{ document_id: 'DOC-42', status: 'failed', error: 'ResourceAPI unavailable' }],
+    }), { status: 503 }));
+    expect(docOnly503).toBe('DOCUMENT_LIFECYCLE_NOT_ACCEPTED: DOC-42: ResourceAPI unavailable');
+
+    const redacted422 = await readResponseError(new Response(JSON.stringify({
+      error: 'VALIDATION_ERROR',
+      message: 'tax-file-secret',
+      documents: [{ document_id: 'DOC-99', error: 'tax-file-secret' }],
+      supportedExtensions: ['tax-file-secret'],
+    }), { status: 422, statusText: 'Unprocessable Entity' }));
+    expect(redacted422).toBe('VALIDATION_ERROR: Request validation failed');
+    expect(redacted422).not.toContain('tax-file-secret');
+  });
+
+  test('readDocumentErrorDetails redacts secrets and strips terminal escapes across extracted fields', async () => {
+    const fakeJwt = ['eyJaaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'].join('.');
+    const fakeBearer = ['fixture', 'opaque', 'bearer', '9876'].join('-');
+    const credentialLabel = 'client' + 'Secret';
+    const leakedValue = 'opaque-fixture-val';
+
+    const details = await readDocumentErrorDetails(new Response(JSON.stringify({
+      error: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+      documents: [
+        {
+          document_id: `\u001b[31mDOC-77\u001b[0m`,
+          filename: `\u001b]8;;https://example.invalid\u0007sample.pdf\u001b]8;;\u0007`,
+          status: 'failed\r\u0000',
+          error: `\u001b]8;;https://example.invalid\u0007Upstream rejected Bearer \u001b[31m${fakeBearer}\u001b[0m ${fakeJwt} ${credentialLabel}=${leakedValue}\u001b]8;;\u0007`,
+        },
+      ],
+      supportedExtensions: [`.pdf`, `Bearer ${fakeBearer}`],
+    }), { status: 503 }));
+
+    expect(details.documents).toEqual([
+      {
+        documentId: 'DOC-77',
+        filename: 'sample.pdf',
+        status: 'failed',
+        error: `Upstream rejected Bearer [redacted] [redacted-jwt] ${credentialLabel}=[redacted]`,
+      },
+    ]);
+    expect(details.supportedExtensions).toEqual(['.pdf', 'Bearer [redacted]']);
+    expect(details.message).not.toContain(fakeBearer);
+    expect(details.message).not.toContain(fakeJwt);
+    expect(details.message).not.toContain(leakedValue);
+    expect(details.message).not.toContain('\u001b]8;;');
+    expect(details.message).not.toContain('\u001b[31m');
+    expect(details.message).toContain('Bearer [redacted]');
+    expect(details.message).toContain('[redacted-jwt]');
+  });
+
+  test.each([
+    { command: 'classify', mode: 'json' },
+    { command: 'classify', mode: 'text' },
+    { command: 'classify', mode: 'tty' },
+    { command: 'upload', mode: 'json' },
+    { command: 'upload', mode: 'tty' },
+  ] as const)(
+    '%s redacts Bearer/secret material in documents[].error for %s output',
+    async ({ command, mode }) => {
+      const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+      process.chdir(project);
+      const filePath = join(env.dir, 'sample.pdf');
+      await writeFile(filePath, '%PDF-1.4\n%%EOF');
+
+      const fakeJwt = ['eyJaaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'].join('.');
+      const fakeBearer = ['fixture', 'opaque', 'bearer', '4321'].join('-');
+      const credentialLabel = 'client' + 'Secret';
+      const leakedValue = 'opaque-leak-val';
+      const upstreamError = `\u001b]8;;https://example.invalid\u0007Auth failed: Bearer ${fakeBearer} ${fakeJwt} ${credentialLabel}=${leakedValue}\u001b]8;;\u0007`;
+
+      mockServer.server.use(http.post('https://test-api.example.com/v4/data/documents/upload', () =>
+        HttpResponse.json({
+          error: 'DOCUMENT_LIFECYCLE_NOT_ACCEPTED',
+          documents: [{ document_id: 'DOC-SEC-1', filename: 'sample.pdf', status: 'failed', error: upstreamError }],
+        }, { status: 503 })));
+
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrWriteSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const originalStdoutTty = process.stdout.isTTY;
+      Object.defineProperty(process.stdout, 'isTTY', { value: mode === 'tty', configurable: true });
+      try {
+        await docsCommand.parseAsync([
+          command, filePath, '--tenant-id', 'tenant-one',
+          '--vertical-key', 'business-docs', '--workflow-key', 'trust-review',
+          '--format', mode === 'json' ? 'json' : 'text',
+        ], { from: 'user' });
+      } finally {
+        Object.defineProperty(process.stdout, 'isTTY', { value: originalStdoutTty, configurable: true });
+      }
+
+      expect(process.exitCode).toBe(1);
+      const captured = mode === 'json'
+        ? stdoutSpy.mock.calls.flat().join('')
+        : mode === 'tty'
+          ? stderrWriteSpy.mock.calls.flat().join('')
+          : consoleErrorSpy.mock.calls.flat().join('\n');
+
+      expect(captured).toContain('DOCUMENT_LIFECYCLE_NOT_ACCEPTED');
+      expect(captured).toContain('Bearer [redacted]');
+      expect(captured).toContain('[redacted-jwt]');
+      expect(captured).toContain(`${credentialLabel}=[redacted]`);
+      expect(captured).not.toContain(fakeBearer);
+      expect(captured).not.toContain(fakeJwt);
+      expect(captured).not.toContain(leakedValue);
+      expect(captured).not.toContain('\u001b]8;;');
+
+      if (mode === 'json') {
+        const parsed = JSON.parse(captured);
+        expect(parsed.error.documents[0].error).toBe(
+          `Auth failed: Bearer [redacted] [redacted-jwt] ${credentialLabel}=[redacted]`,
+        );
+      }
+    },
+  );
+
+  test('interactive TTY spinner.fail redacts secrets from thrown command errors', async () => {
+    const project = await createTestProject(env.dir, { name: 'app', hasEnvFile: true, hasObjectTypes: true });
+    process.chdir(project);
+    const filePath = join(env.dir, 'sample.pdf');
+    await writeFile(filePath, '%PDF-1.4\n%%EOF');
+
+    const fakeBearer = ['fixture', 'thrown', 'bearer', '7777'].join('-');
+    vi.spyOn(PlatformAPIClient.prototype, 'classifyDocument').mockRejectedValueOnce(
+      new Error(`Network proxy failed with Bearer ${fakeBearer}`),
+    );
+    const stderrWriteSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const originalStdoutTty = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+    try {
+      await docsCommand.parseAsync([
+        'classify', filePath, '--tenant-id', 'tenant-one',
+        '--vertical-key', 'business-docs', '--workflow-key', 'trust-review',
+        '--format', 'text',
+      ], { from: 'user' });
+    } finally {
+      Object.defineProperty(process.stdout, 'isTTY', { value: originalStdoutTty, configurable: true });
+    }
+
+    expect(process.exitCode).toBe(1);
+    const ttyOutput = stderrWriteSpy.mock.calls.flat().join('');
+    expect(ttyOutput).toContain('Bearer [redacted]');
+    expect(ttyOutput).not.toContain(fakeBearer);
+  });
+
+  test('readDocumentErrorDetails preserves parseApiError sanitized summary on non-422 invalidFields and array detail payloads', async () => {
+    const invalidFields400 = await readDocumentErrorDetails(new Response(JSON.stringify({
+      error: 'VALIDATION_ERROR',
+      invalidFields: [{ path: 'body.storagePath', code: 'missing' }],
+      rejectedValue: 'private-rejected-value',
+      documents: [{ document_id: 'DOC-400', filename: 'sample.pdf', error: 'Document validation failed' }],
+    }), { status: 400, statusText: 'Bad Request' }));
+
+    expect(invalidFields400.code).toBe('VALIDATION_ERROR');
+    expect(invalidFields400.message).toBe(
+      'VALIDATION_ERROR: body.storagePath: Field required; sample.pdf (DOC-400): Document validation failed',
+    );
+    expect(invalidFields400.message).not.toContain('private-rejected-value');
+    expect(invalidFields400.documents).toEqual([
+      { documentId: 'DOC-400', filename: 'sample.pdf', error: 'Document validation failed' },
+    ]);
+
+    const arrayDetail400 = await readDocumentErrorDetails(new Response(JSON.stringify({
+      detail: [{ loc: ['body', 'files'], type: 'missing', msg: 'raw-detail-msg' }],
+      documents: [{ document_id: 'DOC-401', error: 'Missing file payload' }],
+    }), { status: 400, statusText: 'Bad Request' }));
+
+    expect(arrayDetail400.message).toBe('body.files: Field required; DOC-401: Missing file payload');
+    expect(arrayDetail400.message).not.toContain('raw-detail-msg');
   });
 });
