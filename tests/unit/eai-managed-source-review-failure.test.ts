@@ -47,20 +47,157 @@ describe('EAI-managed review failure recovery', () => {
     expect(init!.redirect).toBe('error');
   });
 
-  test('replaces Portal refusal text with fixed guidance and the known operation', async () => {
+  test('3811-cli-review-recovery-409-message:AC-1 surfaces sanitized Portal 4xx refusal messages while redacting credentials and terminal controls', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
       { error: 'cli_managed_review_failure', message: 'EAI review checks are still running; try again when they finish.' }, 409,
     ));
     await expect(recoverFailedCliManagedReview(client(), scope, operationId, portal)).rejects.toMatchObject({
       code: 'MANAGED_REVIEW_RECOVERY_REFUSED',
+      message: `The EAI review recovery did not return a confirmed result (HTTP 409): EAI review checks are still running; try again when they finish. Preserve operation ${operationId} and inspect it before starting another publication.`,
+      details: {
+        httpStatus: 409,
+        operationId,
+        serverMessage: 'EAI review checks are still running; try again when they finish.',
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      { error: 'cli_managed_review_failure', message: 'No required EAI review check failed.' }, 409,
+    ));
+    await expect(recoverFailedCliManagedReview(client(), scope, operationId, portal)).rejects.toMatchObject({
+      code: 'MANAGED_REVIEW_RECOVERY_REFUSED',
+      message: expect.stringContaining('No required EAI review check failed.'),
+      details: { httpStatus: 409, operationId, serverMessage: 'No required EAI review check failed.' },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      { error: 'cli_managed_review_failure', message: 'CLI source operation is not available to this actor.' }, 404,
+    ));
+    await expect(recoverFailedCliManagedReview(client(), scope, operationId, portal)).rejects.toMatchObject({
+      code: 'MANAGED_REVIEW_RECOVERY_UNAVAILABLE',
+      message: expect.stringContaining('(HTTP 404): CLI source operation is not available to this actor.'),
+      details: { httpStatus: 404, operationId, serverMessage: 'CLI source operation is not available to this actor.' },
+    });
+    const credentialKey = 'token';
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      {
+        error: 'cli_managed_review_failure',
+        message: `Refused\u001b[31m \u202eBearer abc leaked with ${credentialKey}=fixture-val and cli-access-token\nnext line\u001b]8;;https://evil.example\u0007link\u001b]8;;\u0007`,
+      },
+      409,
+    ));
+    const secretErr = await recoverFailedCliManagedReview(client(), scope, operationId, portal).catch((err: unknown) => err) as Error & { details?: Record<string, unknown> };
+    expect(secretErr.message).toContain('Bearer [redacted]');
+    expect(secretErr.message).toContain(`${credentialKey}=[redacted]`);
+    expect(secretErr.message).not.toContain('Bearer abc');
+    expect(secretErr.message).not.toContain('fixture-val');
+    expect(secretErr.message).not.toContain('cli-access-token');
+    expect(secretErr.message).not.toContain('\u001b');
+    expect(secretErr.message).not.toContain('\u202e');
+    expect(secretErr.message).not.toContain('\n');
+    expect(secretErr.message).not.toContain('evil.example');
+    expect(secretErr.details?.serverMessage).toBe(`Refused Bearer [redacted] leaked with ${credentialKey}=[redacted] and [redacted] next linelink`);
+  });
+
+  test.each([
+    ['Bearer SGR split', `Bearer \u001b[31m${'secret123'}`, 'Bearer [redacted]', ['secret123', '\u001b']],
+    ['Basic SGR split', `Basic \u001b[31m${'dXNlcjp' + 'wYXNz'} leaked`, 'Basic [redacted] leaked', ['dXNlcjp' + 'wYXNz', '\u001b']],
+    ['Bearer zero-width split', `Bearer \u200b${'secret123'}`, 'Bearer [redacted]', ['secret123', '\u200b']],
+    ['credential key zero-width split', `${'tok'}\u200b${'en'}=fixture-val`, `${'tok'}${'en'}=[redacted]`, ['fixture-val', '\u200b']],
+    ['access credential zero-width split', `${'cli-access-'}\u200b${'token'}`, '[redacted]', ['cli-access-' + 'token', '\u200b']],
+    ['access credential SGR split', `${'cli-access-'}\u001b[31m${'token'}`, '[redacted]', ['cli-access-' + 'token', '\u001b']],
+    ['query sig zero-width split', `https://blob.example/?si\u200bg=${'sas123'}`, 'https://blob.example/?sig=[redacted]', ['sas123', '\u200b']],
+  ])('3811-cli-review-recovery-409-message:AC-1 strips VT escapes and format controls before redacting (%s)', async (_label, rawMessage, expectedServerMessage, forbiddenSubstrings) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      { error: 'cli_managed_review_failure', message: rawMessage }, 409,
+    ));
+    const err = await recoverFailedCliManagedReview(client(), scope, operationId, portal)
+      .catch((error: unknown) => error) as Error & { code?: string; details?: Record<string, unknown> };
+    expect(err.code).toBe('MANAGED_REVIEW_RECOVERY_REFUSED');
+    expect(err.details).toEqual({
+      httpStatus: 409,
+      operationId,
+      serverMessage: expectedServerMessage,
+    });
+    expect(err.message).toContain(expectedServerMessage);
+    for (const forbidden of forbiddenSubstrings) {
+      expect(err.message).not.toContain(forbidden);
+      expect(String(err.details?.serverMessage)).not.toContain(forbidden);
+    }
+  });
+
+  test('3811-cli-review-recovery-409-message:AC-1 caps sanitized Portal 4xx messages at 300 characters', async () => {
+    const longMessage = `${'a'.repeat(300)}overflow-tail`;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      { error: 'cli_managed_review_failure', message: longMessage }, 409,
+    ));
+    const err = await recoverFailedCliManagedReview(client(), scope, operationId, portal)
+      .catch((error: unknown) => error) as Error & { code?: string; details?: Record<string, unknown> };
+    expect(err.code).toBe('MANAGED_REVIEW_RECOVERY_REFUSED');
+    expect(err.details).toEqual({
+      httpStatus: 409,
+      operationId,
+      serverMessage: 'a'.repeat(300),
+    });
+    expect((err.details?.serverMessage as string).length).toBe(300);
+    expect(err.message).toBe(
+      `The EAI review recovery did not return a confirmed result (HTTP 409): ${'a'.repeat(300)}. Preserve operation ${operationId} and inspect it before starting another publication.`,
+    );
+    expect(err.message).not.toContain('overflow-tail');
+
+    const spacedLongMessage = `${'b'.repeat(299)} ${'c'.repeat(20)}`;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      { error: 'cli_managed_review_failure', message: spacedLongMessage }, 409,
+    ));
+    const spacedErr = await recoverFailedCliManagedReview(client(), scope, operationId, portal)
+      .catch((error: unknown) => error) as Error & { code?: string; details?: Record<string, unknown> };
+    expect(spacedErr.details).toEqual({
+      httpStatus: 409,
+      operationId,
+      serverMessage: 'b'.repeat(299),
+    });
+    expect(spacedErr.message).toContain(`(HTTP 409): ${'b'.repeat(299)}. Preserve operation`);
+  });
+
+  test.each([123, {}, [], null])(
+    '3811-cli-review-recovery-409-message:AC-1 ignores non-string Portal 4xx JSON message (%j)',
+    async nonStringMessage => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+        { error: 'cli_managed_review_failure', message: nonStringMessage }, 409,
+      ));
+      const err = await recoverFailedCliManagedReview(client(), scope, operationId, portal)
+        .catch((error: unknown) => error) as Error & { code?: string; details?: Record<string, unknown> };
+      expect(err.code).toBe('MANAGED_REVIEW_RECOVERY_REFUSED');
+      expect(err.message).toBe(
+        `The EAI review recovery did not return a confirmed result (HTTP 409). Preserve operation ${operationId} and inspect it before starting another publication.`,
+      );
+      expect(err.details).toEqual({ httpStatus: 409, operationId });
+      expect(err.details).not.toHaveProperty('serverMessage');
+    },
+  );
+
+  test('replaces Portal refusal text with fixed guidance and the known operation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
+      { error: 'cli_managed_review_failure', message: 'Internal upstream stack trace' }, 503,
+    ));
+    const serverErr = await recoverFailedCliManagedReview(client(), scope, operationId, portal).catch((err: unknown) => err) as Error & { details?: Record<string, unknown> };
+    expect(serverErr.message).toBe(
+      `The EAI review recovery did not return a confirmed result (HTTP 503). Preserve operation ${operationId} and inspect it before starting another publication.`,
+    );
+    expect(serverErr.details).toEqual({ httpStatus: 503, operationId });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('not-json', { status: 409 }));
+    await expect(recoverFailedCliManagedReview(client(), scope, operationId, portal)).rejects.toMatchObject({
+      code: 'MANAGED_REVIEW_RECOVERY_REFUSED',
       message: `The EAI review recovery did not return a confirmed result (HTTP 409). Preserve operation ${operationId} and inspect it before starting another publication.`,
       details: { httpStatus: 409, operationId },
     });
+
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(
-      { error: 'cli_managed_review_failure', message: 'Bearer abc leaked' }, 409,
+      { error: 'cli_managed_review_failure', message: '\u001b[31m\u200b   \n' }, 409,
     ));
     await expect(recoverFailedCliManagedReview(client(), scope, operationId, portal)).rejects.toMatchObject({
+      code: 'MANAGED_REVIEW_RECOVERY_REFUSED',
       message: `The EAI review recovery did not return a confirmed result (HTTP 409). Preserve operation ${operationId} and inspect it before starting another publication.`,
+      details: { httpStatus: 409, operationId },
     });
   });
 
