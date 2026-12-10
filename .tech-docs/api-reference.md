@@ -413,8 +413,11 @@ Push Object Types to the platform and verify convergence.
 - `--env <environment>` — Target environment (default: `dev`)
 - `--tenant-key <key>` — Workspace scope key from `object-types.ts` (current option name)
 - `--tenant-id <id>` — Override the resolved workspace ID (use with `--tenant-key`)
+- `--app-tenant-id <id>` — Parent workspace owning the app enrollment (`--tenant-id` remains the runtime child)
 - `--dry-run` — Show what would be seeded without making changes
 - `--format <format>` — Output format (text|json, default: text)
+
+Published PostgreSQL Object Types with older/inherited table prefixes (`per-tenant-database` and `per-tenant-schema`) whose local schema matches the verified remote catalog row are skipped as clean no-ops. Changed legacy-prefix definitions fail closed with `EAI_PUBLISHED_BINDING_REVIEW_REQUIRED`, naming only the changed slug(s) and emitting an actionable `nextAction` command.
 
 **Platform API Endpoints Used**:
 - `GET /v4/data/resources/object-types` — fetch existing types for diffing
@@ -922,7 +925,7 @@ Classify a document.
 
 #### `eai docs job <jobId>` and `eai docs get <documentId>`
 
-Read an accepted job or the complete persisted document result. Both accept `--tenant-id` and `--format json`. Job supports GET-only `--wait` with `--timeout 1..1800`; failed stages, completed-with-errors and timed-out waits exit nonzero without re-upload. Get accepts `--job-id` and `--storage-target resourceapi`, preserves recursive values/evidence/provenance in the response body, and checks document/job/workspace observations.
+Read an accepted job or the complete persisted document result. Both accept `--tenant-id` and `--format json`. Job supports GET-only `--wait` with `--timeout 1..1800`; failed stages, completed-with-errors and timed-out waits exit nonzero without re-upload. Get accepts `--job-id` and `--storage-target resourceapi`, preserves recursive values/evidence/provenance in the response body, and checks document/job/workspace observations. Omitting `--job-id` on a business-document workspace exits with `DOCUMENT_JOB_ID_REQUIRED` and prints the exact `--job-id <jobId>` retry command. Rejected `eai docs upload` and `eai docs classify` responses surface per-document error details and accepted formats (`supportedExtensions`, `supportedContentTypes`) in both text and JSON output.
 
 #### `eai docs index <id>`
 Index a document for RAG (two-step).
@@ -1105,6 +1108,21 @@ Check deployment status.
 - `--format <format>` — Output format (text|json, default: text)
 
 **GitHub API**: `GET /repos/{owner}/{repo}/actions/runs`
+
+---
+
+#### `eai deploy doctor`
+Black-box verify a deployed EAI app runtime against its `eai.runtime.json` contract (`/health`, `/api/auth/providers`, `/api/eai/config`, `/api/eai/readiness`, and declared smoke checks).
+
+**Options**:
+- `--url <url>` — Deployed app base URL (mutually exclusive with `--operation-id`)
+- `--operation-id <id>` — Operation-bound verification (auto-populates non-secret readiness headers from PublicAPI)
+- `--app-key <key>`, `--tenant-id <id>`, `--target-tenant-id <id>` — App and workspace scope for operation mode
+- `--evidence-out <path>` — Write doctor receipt JSON inside the application root
+- `--require-authenticated-readiness` — Fail closed if `EAI_READINESS_PROBE_TOKEN` is absent instead of skipping the TenantInfra-only readiness probe
+- `--format <format>` — Output format (`text|json`, default: `text`)
+
+Custom CLI apps without a declared generated workflow only require a non-empty `tenantId` in `/api/eai/config` (`workflowId` is not required). When `EAI_READINESS_PROBE_TOKEN` is absent in a local developer shell, the `readiness` check reports `status: "skip"` with `authenticatedReadiness: false` instead of failing the overall verdict unless `--require-authenticated-readiness` is passed.
 
 ---
 

@@ -38,6 +38,13 @@ authorization, or app runtime error.
 `/health` returning 200 is not enough. Gofer should treat deployment as
 incomplete until runtime smoke tests pass.
 
+Custom CLI apps that do not declare a generated workflow only require a
+non-empty `tenantId` in `/api/eai/config`. When `EAI_READINESS_PROBE_TOKEN`
+(a TenantInfra-only secret) is absent from a local developer shell, the
+`readiness` check reports `status: "skip"` (`authenticatedReadiness: false`)
+rather than failing the overall verdict; pass `--require-authenticated-readiness`
+in platform/CI verification to fail closed if the token is missing.
+
 ## Tenant Data Access
 
 Tenant apps use user-delegated access for EAI data-plane calls. Browser code
