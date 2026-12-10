@@ -570,6 +570,22 @@ Successful JSON adds the same response-bound `request` scope as resource create.
 
 ---
 
+#### `eai resources history <type> <id>`
+Read paginated audit history for a resource, including timestamps, actors, and redacted field diffs.
+
+**Arguments**: `<type>`, `<id>`
+
+**Options**:
+- `--tenant-id <id>` — Target workspace (default: active workspace)
+- `--page <number>` — Page number (`>= 1`, default: 1)
+- `--limit <number>` — Entries per page (`1..100`, default: 25)
+- `--format <format>` — Output format (text|json, default: text)
+
+**Platform API Endpoints Used**:
+- `GET /v4/data/resources/{tenantId}/{objectType}/{id}/history`
+
+---
+
 #### `eai resources query`
 Cross-type query with filters.
 
