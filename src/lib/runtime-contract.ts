@@ -241,13 +241,24 @@ async function readEnvFile(projectRoot: string, fileName: string): Promise<Recor
   }
 }
 
+export async function readProjectRuntimeEnv(projectRoot: string): Promise<Record<string, string>> {
+  return {
+    ...(await readEnvFile(projectRoot, '.env.example')),
+    ...(await readEnvFile(projectRoot, '.env.local')),
+  };
+}
+
 function normalizeTenantEnvKey(key: string): string {
   return key.trim().toUpperCase().replace(/-/g, '_');
 }
 
-function interpolatePattern(pattern: string | undefined, key: string): string | null {
+export function interpolateTenantEnvPattern(pattern: string | undefined, key: string): string | null {
   if (!pattern || !pattern.includes('{KEY}')) return null;
   return pattern.replace('{KEY}', normalizeTenantEnvKey(key));
+}
+
+function interpolatePattern(pattern: string | undefined, key: string): string | null {
+  return interpolateTenantEnvPattern(pattern, key);
 }
 
 async function findTrackedSecretFiles(projectRoot: string): Promise<string[]> {

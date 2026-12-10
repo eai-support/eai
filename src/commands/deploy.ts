@@ -18,9 +18,12 @@ import * as out from '../lib/output.js';
 import { ErrorCode, exitWithError } from '../lib/error-codes.js';
 import {
   expectedStatuses,
+  interpolateTenantEnvPattern,
   loadRuntimeContract,
+  readProjectRuntimeEnv,
   RUNTIME_CONTRACT_FILE,
   validateRuntimeContract,
+  type NormalizedRuntimeContract,
   type RuntimeSmokeTest,
 } from '../lib/runtime-contract.js';
 import { eaiManagedDeployCommand } from './eai-managed-deploy.js';
@@ -503,27 +506,72 @@ async function readJsonSafely(response: Response, signal: AbortSignal): Promise<
   }
 }
 
-function hasTenantWorkflowProblem(body: unknown): string | null {
+function hasTenantWorkflowProblem(
+  body: unknown,
+  requiresWorkflowId: (key: string) => boolean,
+): { message: string; fix: string } | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return 'Runtime config did not return a JSON object.';
+    return {
+      message: 'Runtime config did not return a JSON object.',
+      fix: 'Verify /api/eai/config returns a JSON object with a tenants map.',
+    };
   }
   const tenants = (body as Record<string, unknown>).tenants;
   if (!tenants || typeof tenants !== 'object' || Array.isArray(tenants)) {
-    return 'Runtime config did not include the workspace map in its tenants field.';
+    return {
+      message: 'Runtime config did not include the workspace map in its tenants field.',
+      fix: 'Set TENANT_KEYS and TENANT_{KEY}_ID for the deployed app.',
+    };
   }
   for (const [key, value] of Object.entries(tenants as Record<string, unknown>)) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return `Workspace key ${key} did not return an object.`;
+      return {
+        message: `Workspace key ${key} did not return an object.`,
+        fix: 'Set TENANT_KEYS and TENANT_{KEY}_ID for the deployed app.',
+      };
     }
     const tenant = value as Record<string, unknown>;
     if (typeof tenant.tenantId !== 'string' || tenant.tenantId.trim() === '') {
-      return `Workspace key ${key} is missing a workspace ID (tenantId runtime field).`;
+      return {
+        message: `Workspace key ${key} is missing a workspace ID (tenantId runtime field).`,
+        fix: 'Set TENANT_KEYS and TENANT_{KEY}_ID for the deployed app.',
+      };
     }
-    if (typeof tenant.workflowId !== 'string' || tenant.workflowId.trim() === '') {
-      return `Workspace key ${key} is missing workflowId.`;
+    if (requiresWorkflowId(key) && (typeof tenant.workflowId !== 'string' || tenant.workflowId.trim() === '')) {
+      return {
+        message: `Workspace key ${key} is missing workflowId.`,
+        fix: 'Set TENANT_KEYS plus TENANT_{KEY}_ID and WORKFLOW_{KEY}_ID for the deployed app.',
+      };
     }
   }
   return null;
+}
+
+async function buildWorkflowRequirementCheck(
+  projectRoot: string,
+  contract: NormalizedRuntimeContract,
+): Promise<(key: string) => boolean> {
+  const capabilities =
+    contract.raw.capabilities && typeof contract.raw.capabilities === 'object' && !Array.isArray(contract.raw.capabilities)
+      ? (contract.raw.capabilities as Record<string, unknown>)
+      : {};
+  if (capabilities.generatedWorkflow === true || capabilities.generatedWorkflowRuntime === true) {
+    return () => true;
+  }
+  if (capabilities.tenantWorkflowConfiguration === false) {
+    return () => false;
+  }
+  const workflowIdPattern = contract.environment.tenantKeyPattern?.workflowIdEnv;
+  if (!workflowIdPattern) {
+    return () => false;
+  }
+  const projectEnv = await readProjectRuntimeEnv(projectRoot);
+  return (key: string): boolean => {
+    const workflowEnv = interpolateTenantEnvPattern(workflowIdPattern, key);
+    if (!workflowEnv) return false;
+    const declaredValue = projectEnv[workflowEnv];
+    return typeof declaredValue === 'string' && declaredValue.trim().length > 0;
+  };
 }
 
 function hasAuthProvidersProblem(body: unknown): string | null {
@@ -543,11 +591,21 @@ interface ResolvedSmokeHeaders {
 }
 
 const ENV_REFERENCE_PATTERN = /\$\{([A-Z_][A-Z0-9_]*)\}/g;
+const TENANT_INFRA_READINESS_PROBE_ENV = 'EAI_READINESS_PROBE_TOKEN';
 const MANAGED_READINESS_PROBE = {
   name: 'readiness',
   method: 'GET',
   path: '/api/eai/readiness',
 } as const;
+
+function isOperatorManagedReadinessProbe(test: RuntimeSmokeTest): boolean {
+  return (
+    test.name === MANAGED_READINESS_PROBE.name &&
+    test.method === MANAGED_READINESS_PROBE.method &&
+    test.path === MANAGED_READINESS_PROBE.path &&
+    test.requiresSecret === TENANT_INFRA_READINESS_PROBE_ENV
+  );
+}
 
 function resolveSmokeHeaders(
   test: RuntimeSmokeTest,
@@ -556,18 +614,18 @@ function resolveSmokeHeaders(
   const missing = new Set<string>();
   const headers: Record<string, string> = {};
 
-  if (test.requiresSecret && !environment[test.requiresSecret]) {
+  if (test.requiresSecret && !environment[test.requiresSecret]?.trim()) {
     missing.add(test.requiresSecret);
   }
 
   for (const [name, template] of Object.entries(test.headers ?? {})) {
     headers[name] = template.replace(ENV_REFERENCE_PATTERN, (_match, variable: string) => {
       const value = environment[variable];
-      if (value === undefined || value === '') {
+      if (value === undefined || value.trim() === '') {
         missing.add(variable);
         return '';
       }
-      return value;
+      return value.trim();
     });
   }
 
@@ -589,6 +647,10 @@ async function runDoctorCheck(
   test: RuntimeSmokeTest,
   fallbackCategory: DeployDoctorCategory,
   environment: NodeJS.ProcessEnv,
+  options: {
+    requiresWorkflowId: (key: string) => boolean;
+    requireAuthenticatedReadiness?: boolean;
+  },
 ): Promise<DeployDoctorCheck> {
   const url = combineUrl(baseUrl, test.path);
   const expected = expectedStatuses(test);
@@ -597,6 +659,25 @@ async function runDoctorCheck(
   const authenticated = usesDeclaredSecret(test);
   if (resolved.missing.length > 0) {
     const missingNames = resolved.missing.join(', ');
+    if (
+      isOperatorManagedReadinessProbe(test) &&
+      resolved.missingSecret &&
+      !options.requireAuthenticatedReadiness
+    ) {
+      return {
+        name: test.name,
+        method: test.method,
+        path: test.path,
+        url,
+        category: 'authenticated_probe_not_available',
+        status: 'skip',
+        message: `Skipped in local developer CLI run because TenantInfra-only readiness probe configuration is unavailable: ${missingNames}.`,
+        fix: 'Authenticated readiness is verified server-side by TenantInfra. Operators running strict readiness checks can set EAI_READINESS_PROBE_TOKEN and runtime metadata headers, or pass --require-authenticated-readiness.',
+        authenticated,
+      };
+    }
+    const forceStrictFail =
+      isOperatorManagedReadinessProbe(test) && Boolean(options.requireAuthenticatedReadiness);
     return {
       name: test.name,
       method: test.method,
@@ -605,7 +686,7 @@ async function runDoctorCheck(
       category: resolved.missingSecret
         ? 'authenticated_probe_not_available'
         : 'config_missing',
-      status: test.optional ? 'warning' : 'fail',
+      status: !forceStrictFail && test.optional ? 'warning' : 'fail',
       message: `Probe was not sent because required environment configuration is unavailable: ${missingNames}.`,
       fix: `Set ${missingNames} in the deploy-doctor process environment, then run the command again.`,
       authenticated,
@@ -639,7 +720,7 @@ async function runDoctorCheck(
     }
 
     if (test.path.includes('/api/eai/config')) {
-      const problem = hasTenantWorkflowProblem(body);
+      const problem = hasTenantWorkflowProblem(body, options.requiresWorkflowId);
       if (problem) {
         return {
           name: test.name,
@@ -649,8 +730,8 @@ async function runDoctorCheck(
           category: 'tenant_workflow_config',
           status: test.optional ? 'warning' : 'fail',
           httpStatus: response.status,
-          message: problem,
-          fix: 'Set TENANT_KEYS plus TENANT_{KEY}_ID and WORKFLOW_{KEY}_ID for the deployed app.',
+          message: problem.message,
+          fix: problem.fix,
           authenticated,
         };
       }
@@ -714,13 +795,19 @@ function dedupeSmokeTests(tests: RuntimeSmokeTest[]): RuntimeSmokeTest[] {
 /** Execute declared runtime probes without returning resolved header or secret values. */
 export async function runDeployDoctor(
   url: string,
-  options: { environment?: NodeJS.ProcessEnv; rootBinding?: ManagedProjectRootBinding } = {},
+  options: {
+    environment?: NodeJS.ProcessEnv;
+    rootBinding?: ManagedProjectRootBinding;
+    requireAuthenticatedReadiness?: boolean;
+  } = {},
 ): Promise<DeployDoctorResult> {
   const baseUrl = normalizeBaseUrl(url);
   await options.rootBinding?.assert();
   const validation = await validateRuntimeContract(options.rootBinding?.path);
   await options.rootBinding?.assert();
   const loaded = await loadRuntimeContract(options.rootBinding?.path ?? validation.projectRoot);
+  await options.rootBinding?.assert();
+  const requiresWorkflowId = await buildWorkflowRequirementCheck(loaded.projectRoot, loaded.contract);
   await options.rootBinding?.assert();
   const checks: DeployDoctorCheck[] = [];
 
@@ -782,6 +869,10 @@ export async function runDeployDoctor(
         test,
         'app_code_runtime_error',
         options.environment ?? process.env,
+        {
+          requiresWorkflowId,
+          requireAuthenticatedReadiness: options.requireAuthenticatedReadiness,
+        },
       ),
     );
     await options.rootBinding?.assert();
@@ -806,18 +897,43 @@ export async function runDeployDoctor(
     });
   }
 
-  const summary = {
-    pass: checks.filter((check) => check.status === 'pass').length,
-    fail: checks.filter((check) => check.status === 'fail').length,
-    warning: checks.filter((check) => check.status === 'warning').length,
-    skip: checks.filter((check) => check.status === 'skip').length,
-  };
   const authenticatedReadiness = checks.some(check =>
     check.name === MANAGED_READINESS_PROBE.name
     && check.method === MANAGED_READINESS_PROBE.method
     && check.path === MANAGED_READINESS_PROBE.path
     && check.authenticated
     && check.status === 'pass');
+
+  if (options.requireAuthenticatedReadiness && !authenticatedReadiness) {
+    const hasFailedReadiness = checks.some(
+      (check) =>
+        check.name === MANAGED_READINESS_PROBE.name &&
+        check.method === MANAGED_READINESS_PROBE.method &&
+        check.path === MANAGED_READINESS_PROBE.path &&
+        check.status === 'fail',
+    );
+    if (!hasFailedReadiness) {
+      checks.push({
+        name: MANAGED_READINESS_PROBE.name,
+        method: MANAGED_READINESS_PROBE.method,
+        path: MANAGED_READINESS_PROBE.path,
+        url: combineUrl(baseUrl, MANAGED_READINESS_PROBE.path),
+        category: 'authenticated_probe_not_available',
+        status: 'fail',
+        message:
+          'Authenticated readiness was required, but the canonical GET /api/eai/readiness probe did not pass with a declared secret.',
+        fix: 'Declare the canonical readiness smoke test with requiresSecret and supply its environment variables, then run deploy doctor again.',
+        authenticated: false,
+      });
+    }
+  }
+
+  const summary = {
+    pass: checks.filter((check) => check.status === 'pass').length,
+    fail: checks.filter((check) => check.status === 'fail').length,
+    warning: checks.filter((check) => check.status === 'warning').length,
+    skip: checks.filter((check) => check.status === 'skip').length,
+  };
 
   return {
     url: baseUrl,
@@ -835,6 +951,7 @@ interface ManagedDoctorOptions {
   tenantId: string;
   targetTenantId: string;
   evidenceOut: string;
+  requireAuthenticatedReadiness?: boolean;
 }
 
 interface ManagedDeployDoctorEvidence {
@@ -879,9 +996,36 @@ async function runManagedDeployDoctor(options: ManagedDoctorOptions): Promise<Ma
   const configHash = requireConfigHash(operation.configHash);
   const revision = operation.sourceRevision;
   const commitSha = requireCommitSha(revision.commitSha);
-  const doctor = await runDeployDoctor(String(operation.activeUrl), { rootBinding });
+  const doctorEnvironment: NodeJS.ProcessEnv = { ...process.env };
+  const setFromOperation = (key: string, value: unknown): void => {
+    if (typeof value === 'string' && value.trim()) {
+      doctorEnvironment[key] = value.trim();
+    }
+  };
+  const operationEnvironment =
+    (operation.setup && typeof operation.setup === 'object' && !Array.isArray(operation.setup)
+      ? (operation.setup as Record<string, unknown>).environment
+      : undefined) ?? operation.environment;
+  setFromOperation('NEXT_PUBLIC_EAI_TENANT_ID', targetTenantId);
+  setFromOperation('EAI_TENANT_ID', targetTenantId);
+  setFromOperation('EAI_PRODUCT_SLUG', appKey);
+  setFromOperation('EAI_ENVIRONMENT', operationEnvironment);
+  setFromOperation('EAI_CONFIG_HASH', configHash);
+  setFromOperation('EAI_DEPLOYMENT_ID', operation.deploymentId);
+
+  const strictReadiness =
+    Boolean(options.requireAuthenticatedReadiness) ||
+    Boolean(process.env[TENANT_INFRA_READINESS_PROBE_ENV]?.trim());
+  const doctor = await runDeployDoctor(String(operation.activeUrl), {
+    environment: doctorEnvironment,
+    rootBinding,
+    requireAuthenticatedReadiness: strictReadiness,
+  });
   await rootBinding.assert();
-  const status = doctor.status === 'pass' && doctor.authenticatedReadiness ? 'pass' : 'fail';
+  const status =
+    doctor.status === 'pass' && (!strictReadiness || doctor.authenticatedReadiness)
+      ? 'pass'
+      : 'fail';
   const evidence: ManagedDeployDoctorEvidence = {
     schemaVersion: 'eai.managed-deploy-doctor-evidence.v1',
     status,
@@ -942,6 +1086,7 @@ deployCommand
   .option('--tenant-id <id>', 'App-scope tenant for the managed operation')
   .option('--target-tenant-id <id>', 'Runtime tenant for the managed operation')
   .option('--evidence-out <path>', 'Owner-only operation-bound evidence output')
+  .option('--require-authenticated-readiness', 'Require the TenantInfra authenticated readiness probe to pass', false)
   .option('--format <format>', 'Output format (text|json)', 'text')
   .option('--json', 'Output raw JSON (deprecated, use --format json)', false)
   .addHelpText('after', `
@@ -969,7 +1114,9 @@ are never included in doctor output.
       }
       result = usesOperation
         ? await runManagedDeployDoctor(options as ManagedDoctorOptions)
-        : await runDeployDoctor(options.url);
+        : await runDeployDoctor(options.url, {
+            requireAuthenticatedReadiness: Boolean(options.requireAuthenticatedReadiness),
+          });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (options.format === 'json') {
@@ -1007,6 +1154,7 @@ are never included in doctor output.
       ['Passed', String(result.summary.pass)],
       ['Failed', String(result.summary.fail)],
       ['Warnings', String(result.summary.warning)],
+      ...(result.summary.skip > 0 ? [['Skipped', String(result.summary.skip)] as [string, string]] : []),
     ]);
 
     out.blank();
@@ -1016,7 +1164,9 @@ are never included in doctor output.
           ? out.symbols.success
           : check.status === 'warning'
             ? out.symbols.warning
-            : out.symbols.error;
+            : check.status === 'skip'
+              ? out.symbols.info
+              : out.symbols.error;
       console.log(`${icon} ${check.name} [${check.category}] ${check.method} ${check.path}: ${check.message}`);
       if (check.fix && check.status !== 'pass') out.info(`Fix: ${check.fix}`);
     }

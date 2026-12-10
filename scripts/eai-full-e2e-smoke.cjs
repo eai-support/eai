@@ -778,6 +778,9 @@ const OPTION_DECISIONS = {
   'eai doctor': {
     '--fix': 'Mutating repair mode; not used in release smoke unless a human asks for local repair.',
   },
+  'eai deploy doctor': {
+    '--require-authenticated-readiness': 'Strict authenticated readiness enforcement is covered by deploy doctor unit tests; live smoke uses the default diagnostic mode.',
+  },
   'eai provision entra': {
     '--company-tenant': 'Optional live sign-in always names this run\'s exact company child.',
     '--app-key': 'Optional live sign-in always names this run\'s newly acknowledged app.',
