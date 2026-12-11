@@ -7,6 +7,11 @@ import {
   isManagedAppSourcePath,
 } from "./eai-managed-source.js";
 import { CLI_MANAGED_SOURCE_OPERATION_ID } from "./eai-managed-identifiers.js";
+import {
+  InterruptedStatusReads,
+  managedSourceResumeCommand,
+  type InterruptedStatusRead,
+} from "./eai-managed-status-wait.js";
 import { managedSourceResponseError } from "./eai-managed-template-requirement.js";
 import type {
   CliManagedSourceOperation,
@@ -332,16 +337,21 @@ export function classifyCliManagedSourceOperation(
 export async function responseOperation(
   response: Response,
   knownOperationId?: string,
+  resumeCommand?: string,
 ): Promise<CliManagedSourceOperation> {
   if (!response.ok) {
-    throw await managedSourceResponseError(response, knownOperationId);
+    throw await managedSourceResponseError(response, knownOperationId, resumeCommand);
   }
   return JSON.parse(
     await readManagedPublicResponseText(response),
   ) as CliManagedSourceOperation;
 }
 
-/** Poll one publication until terminal status, timeout, or non-waiting readback. */
+/**
+ * Poll one publication until terminal status, timeout, or non-waiting readback.
+ * A waiting poll repeats status reads that failed transiently until its deadline, then reports the
+ * last observed status as timed out; it never repeats a write.
+ */
 export async function pollCliManagedSource(
   client: PlatformAPIClient,
   scope: CliManagedSourceScope,
@@ -351,7 +361,9 @@ export async function pollCliManagedSource(
   dependencies: {
     sleep?: (ms: number) => Promise<void>;
     onPoll?: (operation: CliManagedSourceOperation, elapsedMs: number) => void;
+    onInterruptedRead?: (read: InterruptedStatusRead) => void;
     now?: () => number;
+    random?: () => number;
   } = {},
 ): Promise<CliManagedSourceOperation> {
   if (!CLI_MANAGED_SOURCE_OPERATION_ID.test(operationId)) {
@@ -386,30 +398,49 @@ export async function pollCliManagedSource(
     sourceProvenance: initial?.sourceProvenance,
     customerAuthorization: initial?.customerAuthorization,
   };
+  const resumeCommand = managedSourceResumeCommand(scope, operationId);
+  const interruptions = new InterruptedStatusReads(deadline, dependencies.onInterruptedRead, {
+    now,
+    sleep,
+    random: dependencies.random ?? Math.random,
+  });
+  let lastObserved = operation;
   while (true) {
     if (!operation) {
       const remainingMs = deadline - now();
       if (remainingMs <= 0) {
+        if (lastObserved) return lastObserved;
         throw new ManagedSourceError(
           "SOURCE_OPERATION_TIMEOUT",
-          `Operation ${operationId} did not finish within the polling deadline. Keep the original recovery receipt and use --retry ${operationId} against its saved gateway; do not dispatch a duplicate workflow.`,
+          `Operation ${operationId} did not finish within the polling deadline.${interruptions.deadlineNote()}`,
+          {
+            nextAction: `Keep the original recovery receipt and continue observing with: ${resumeCommand}; do not dispatch a duplicate workflow.`,
+            details: { operationId },
+          },
         );
       }
-      operation = validateCliManagedSourceOperation(
-        await responseOperation(
-          await client.getCliManagedSourceOperation(
-            scope.tenantId,
-            scope.appKey,
+      const statusRead = async (): Promise<CliManagedSourceOperation> =>
+        validateCliManagedSourceOperation(
+          await responseOperation(
+            await client.getCliManagedSourceOperation(
+              scope.tenantId,
+              scope.appKey,
+              operationId,
+              scope.targetTenantId,
+              scope.environment,
+              remainingMs,
+            ),
             operationId,
-            scope.targetTenantId,
-            scope.environment,
-            remainingMs,
+            resumeCommand,
           ),
-          operationId,
-        ),
-        scope,
-        expected,
-      );
+          scope,
+          expected,
+        );
+      operation = options.wait
+        ? await interruptions.read(statusRead)
+        : await statusRead();
+      if (!operation) continue;
+      lastObserved = operation;
     }
     expected.templateCommitSha = operation.templateCommitSha;
     expected.bundleSha256 = operation.bundleSha256;

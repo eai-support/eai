@@ -5,6 +5,7 @@ import {
   classifyCliManagedSourceOperation, isStrictIso8601Timestamp, parseWorkflowFailure,
   type CliManagedSourceOperation, type CliManagedSourceScope,
 } from "../lib/eai-managed-source-client.js";
+import { managedSourceResumeCommand, type InterruptedStatusRead } from "../lib/eai-managed-status-wait.js";
 import * as out from "../lib/output.js";
 import { ManagedDeployFailure, fail, failOperationReadTimeout, isRecord } from "./eai-managed-deploy-contract.js";
 import { pollExactOperation, printOperation } from "./eai-managed-deploy-operation.js";
@@ -106,7 +107,7 @@ export function printManagedSourceOperation(
   const timedOut = waitTimeout?.timedOut === true;
   const elapsedSeconds = waitTimeout?.elapsedSeconds ?? 0;
   const scopePrefix = `eai deploy app ${operation.appKey} --target eai --tenant-id ${operation.tenantId} --target-tenant-id ${operation.targetTenantId} --environment ${operation.environment}`;
-  const command = `${scopePrefix} --source eai-managed --resume ${operation.operationId} --format json`;
+  const command = managedSourceResumeCommand(operation, operation.operationId);
   const recoverReviewCommand = `${scopePrefix} --recover-failed-review ${operation.operationId} --format json`;
   const recoverDeployCommand =
     operation.repositoryAuthority === "customer-owned"
@@ -196,6 +197,7 @@ export async function printManagedSourceCompletion(
   timeoutSeconds: number,
   format: string,
   timing?: ManagedSourceCompletionTiming,
+  onInterruptedRead?: (read: InterruptedStatusRead) => void,
 ): Promise<void> {
   if (publication.status !== "completed") {
     const waitTimeout: ManagedSourceWaitTimeout | undefined =
@@ -221,6 +223,7 @@ export async function printManagedSourceCompletion(
       pollTimeoutSeconds = Math.max(1, Math.ceil(remainingMs / 1_000));
     }
   }
+  const statusWait = { resumeCommand: managedSourceResumeCommand(scope, publication.operationId), onInterruptedRead };
   const operation = await pollExactOperation(
     client,
     {
@@ -232,6 +235,8 @@ export async function printManagedSourceCompletion(
     pollWait,
     pollTimeoutSeconds,
     "eai-cli-generated",
+    undefined,
+    statusWait,
   );
   if (
     timedOutBeforeUnifiedPoll &&
@@ -240,6 +245,7 @@ export async function printManagedSourceCompletion(
     failOperationReadTimeout(
       publication.operationId,
       `Operation ${publication.operationId} is still ${operation.status}.`,
+      statusWait,
     );
   }
   const revision = isRecord(operation.sourceRevision)

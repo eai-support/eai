@@ -136,7 +136,7 @@ describe('workspace info', () => {
     }));
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     await tenantCommand.parseAsync(['info', ...(id ? [id] : []), '--format', 'json'], { from: 'user' });
-    expect(context).toHaveBeenCalledWith(expect.any(String));
+    expect(context).toHaveBeenCalledWith(expect.any(String), undefined, { managementDetails: 'none' });
     expect(read).toHaveBeenCalledWith(tenant.id);
     const result = JSON.parse(output.mock.calls.flat().join(''));
     expect(result).toMatchObject({ id: tenant.id, slug: tenant.slug, tier: 'enterprise', parentId: 'parent-id', homeRegion: 'au' });

@@ -18,6 +18,7 @@ import {
   type ManagedDeployExecutionContext,
 } from "./eai-managed-deploy-contract.js";
 import { saveManagedRecoveryAuthority } from "./eai-managed-deploy-recovery.js";
+import { reportStillWaiting, type InterruptedStatusRead } from "../lib/eai-managed-status-wait.js";
 import { getActiveProfile } from "../lib/profile.js";
 import { printManagedSourceCompletion } from "./eai-managed-deploy-output.js";
 
@@ -67,6 +68,8 @@ async function waitAndPrintManagedSource(
     execution;
   const waitStartedAtMs = Date.now();
   const waitDeadlineMs = waitStartedAtMs + timeoutSeconds * 1_000;
+  const onInterruptedRead = (read: InterruptedStatusRead): void =>
+    reportStillWaiting(format, operationId, read, spinner);
   const operation = await pollCliManagedSource(
     client,
     managedScope,
@@ -82,6 +85,7 @@ async function waitAndPrintManagedSource(
           elapsedMs,
         );
       },
+      onInterruptedRead,
     },
   );
   spinner?.stop();
@@ -100,6 +104,7 @@ async function waitAndPrintManagedSource(
     remainingTimeoutSeconds,
     format,
     options.wait ? { waitDeadlineMs, waitElapsedSeconds } : undefined,
+    onInterruptedRead,
   );
 }
 
