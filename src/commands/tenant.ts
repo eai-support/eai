@@ -420,7 +420,7 @@ Examples:
       const membershipsResponse = await fetchTenantAdminMemberships(
         publicApiUrl,
         undefined,
-        { includeAllRoles: Boolean(options.all) },
+        { includeAllRoles: Boolean(options.all), managementDetails: "all" },
       );
       debug("Membership lookup status", "ok");
 
@@ -522,7 +522,9 @@ tenantCommand
     try {
       let tenantId = workspace;
       if (!tenantId) {
-        const fetched = await fetchTenantAdminMemberships(publicApiUrl);
+        const fetched = await fetchTenantAdminMemberships(publicApiUrl, undefined, {
+          managementDetails: "all",
+        });
         const hierarchy = await loadTenantHierarchy({
           publicApiUrl: fetched.publicApiUrl,
           memberships: fetched.memberships,
@@ -585,7 +587,10 @@ tenantCommand
     try {
       const root = await findProjectRoot();
       const publicApiUrl = await resolvePublicApiUrl(root ?? undefined);
-      const context = await fetchTenantAdminMemberships(publicApiUrl);
+      // The workspace's own record is read below, so the membership list needs no extra reads.
+      const context = await fetchTenantAdminMemberships(publicApiUrl, undefined, {
+        managementDetails: "none",
+      });
       const requestedId = id ?? context.tokens.activeTenantId;
       const membership = requestedId
         ? context.memberships.find(entry => entry.id === requestedId || entry.slug === requestedId)
@@ -611,6 +616,7 @@ tenantCommand
         parentId,
         tier: typeof details.tier === "string" ? details.tier : null,
         homeRegion: typeof details.homeRegion === "string" ? details.homeRegion : membership.homeRegion ?? null,
+        ...(typeof details.hqCountryCode === "string" ? { hqCountryCode: details.hqCountryCode } : {}),
       };
 
       if (options.format === "json") {

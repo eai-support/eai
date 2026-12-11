@@ -9,6 +9,7 @@ import {
   classifyManagedOperationStatus,
   type ManagedDeployState,
 } from "../lib/eai-managed-deploy.js";
+import { InterruptedStatusReads, type StatusWaitOptions } from "../lib/eai-managed-status-wait.js";
 import * as out from "../lib/output.js";
 import {
   NEW_SOURCE_OPERATION_ACTION,
@@ -43,6 +44,7 @@ async function readBoundExactOperation(
   operationId: string,
   expectedSourceMode?: ManagedDeploymentOperationResponse["sourceMode"],
   timeoutMs?: number,
+  resumeCommand?: string,
 ): Promise<ManagedDeploymentOperationResponse> {
   let payload: Record<string, unknown>;
   try {
@@ -57,7 +59,7 @@ async function readBoundExactOperation(
     );
   } catch (error) {
     if (isManagedPublicRequestTimeout(error)) {
-      failOperationReadTimeout(operationId, `The exact operation ${operationId} did not complete its bounded HTTP read.`);
+      failOperationReadTimeout(operationId, `The exact operation ${operationId} did not complete its bounded HTTP read.`, { resumeCommand, cause: error });
     }
     throw error;
   }
@@ -112,7 +114,10 @@ export async function readExactOperation(
   );
 }
 
-/** Every read uses the remaining deadline; expiration preserves authority without redispatch. */
+/**
+ * Every read uses the remaining deadline; expiration preserves authority without redispatch.
+ * With `statusWait`, a waiting poll repeats transiently failed reads until that deadline.
+ */
 export async function pollExactOperation(
   client: PlatformAPIClient,
   state: Pick<
@@ -123,24 +128,23 @@ export async function pollExactOperation(
   timeoutSeconds: number,
   expectedSourceMode: ManagedDeploymentOperationResponse["sourceMode"] = "source-unknown",
   keepWaiting?: (pending: ManagedDeploymentOperationResponse) => Promise<boolean>,
+  statusWait?: StatusWaitOptions,
 ): Promise<ManagedDeploymentOperationResponse> {
   const deadline = Date.now() + timeoutSeconds * 1_000;
+  const interruptions = wait && statusWait ? new InterruptedStatusReads(deadline, statusWait.onInterruptedRead) : undefined;
   let lastPendingStatus: string | undefined;
   let pendingReadsAtStatus = 0;
   for (;;) {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
-      failOperationReadTimeout(state.operationId, `Operation ${state.operationId} did not finish within the polling deadline.`);
+      failOperationReadTimeout(state.operationId, `Operation ${state.operationId} did not finish within the polling deadline.${interruptions?.deadlineNote() ?? ""}`, statusWait);
     }
-    const operation = await readExactOperation(
-      client,
-      state.tenantId,
-      state.targetTenantId,
-      state.appKey,
-      state.operationId,
-      expectedSourceMode,
-      remainingMs,
+    const statusRead = (): Promise<ManagedDeploymentOperationResponse> => readBoundExactOperation(
+      client, state.tenantId, state.targetTenantId, state.appKey, state.operationId, expectedSourceMode, remainingMs,
+      statusWait?.resumeCommand,
     );
+    const operation = interruptions ? await interruptions.read(statusRead) : await statusRead();
+    if (!operation) continue;
     if ("commitSha" in state) {
       try {
         assertManagedDeployStateMatchesOperation(
@@ -159,7 +163,7 @@ export async function pollExactOperation(
     if (!wait || classification !== "pending") return operation;
     if (keepWaiting && !(await keepWaiting(operation))) return operation;
     if (Date.now() >= deadline) {
-      failOperationReadTimeout(state.operationId, `Operation ${state.operationId} is still ${operation.status}.`);
+      failOperationReadTimeout(state.operationId, `Operation ${state.operationId} is still ${operation.status}.`, statusWait);
     }
     const pendingStatus = String(operation.status || "unknown").toLowerCase();
     pendingReadsAtStatus =
