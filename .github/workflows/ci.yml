@@ -18,26 +18,72 @@ concurrency:
 
 jobs:
   ci:
-    name: CLI Checks (${{ matrix.os }})
+    name: CLI Checks (ubuntu-latest)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # windows-latest is intentionally excluded: the bundled Gofer
-        # resources include namespaced files like
-        # `resources/gofer/claude-commands/gofer:plan.md`, and NTFS
-        # forbids `:` in filenames. `actions/checkout` aborts before
-        # any CLI step runs, even with sparse-checkout configured (git
-        # still validates index paths). Re-enable once the colon-named
-        # files are renamed in the Gofer source-of-truth.
-        os: [ubuntu-latest, macos-latest]
+    runs-on: ubuntu-latest
+    # windows-latest is intentionally excluded: the bundled Gofer
+    # resources include namespaced files like
+    # 'resources/gofer/claude-commands/gofer:plan.md', and NTFS
+    # forbids ':' in filenames. 'actions/checkout' aborts before
+    # any CLI step runs, even with sparse-checkout configured (git
+    # still validates index paths). Re-enable once the colon-named
+    # files are renamed in the Gofer source-of-truth.
+    #
+    # macOS runs in the separate 'ci-macos' job below (same steps, same
+    # required check name) only after this ubuntu leg passes.
+    outputs:
+      macos_required: ${{ steps.macos-scope.outputs.macos_required }}
 
-    steps:
+    steps: &cli-check-steps
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+
+      - name: Decide whether the macOS leg is needed
+        id: macos-scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+        run: |
+          # Push to main, workflow changes, dependency/toolchain changes,
+          # bundled resources, scripts, a ci:full label, EAI_FORCE_FULL_CI, or
+          # any diff line touching platform-specific APIs keep the macOS leg.
+          # Any error (missing base, git failure) also keeps it (fail-safe).
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          const decide = () => {
+            if ((process.env.GITHUB_EVENT_NAME || '') !== 'pull_request') return 'push or dispatch';
+            if (['1', 'true', 'yes', 'on'].includes((process.env.EAI_FORCE_FULL_CI || '').toLowerCase())) return 'EAI_FORCE_FULL_CI';
+            let labels = [];
+            try { labels = JSON.parse(process.env.PR_LABELS_JSON || '[]') || []; } catch { return 'unreadable labels'; }
+            if (labels.some((l) => String(typeof l === 'string' ? l : l?.name || '').trim().toLowerCase() === 'ci:full')) return 'ci:full label';
+            const base = (process.env.PR_BASE_SHA || '').trim();
+            if (!/^[0-9a-f]{40}$/i.test(base)) return 'no PR base';
+            try {
+              execFileSync('git', ['cat-file', '-e', base + '^{commit}'], { stdio: 'ignore' });
+              const changed = execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' })
+                .split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+              const hit = changed.find((f) => {
+                const lower = f.toLowerCase();
+                return ['package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts', 'release.sh', '.npmrc', '.gitattributes'].includes(lower) ||
+                  lower.startsWith('.github/') || lower.startsWith('scripts/') || lower.startsWith('resources/') || lower.startsWith('bin/');
+              });
+              if (hit) return 'changed ' + hit;
+              const diff = execFileSync('git', ['diff', '-U0', base, 'HEAD'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+              const platformLine = diff.split(/\r?\n/).find((line) => /^[+-](?![+-])/.test(line) &&
+                /process\.platform|darwin|win32|os\.(?:platform|homedir|tmpdir|EOL)|path\.(?:sep|posix|win32|delimiter)|chmod|symlink|realpath|spawn|execFile|keychain|launchctl|xattr/i.test(line));
+              if (platformLine) return 'platform-specific diff line';
+              return '';
+            } catch {
+              return 'git diff failed';
+            }
+          };
+          const reason = decide();
+          console.log(reason ? 'macOS leg required: ' + reason : 'macOS leg not required for this PR (portable change only)');
+          if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'macos_required=' + (reason ? 'true' : 'false') + '\n');
+          NODE
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -101,6 +147,18 @@ jobs:
 
       - name: Verify API reference routes match code
         run: npm run docs:verify-api
+
+  ci-macos:
+    # Exact required-check name. Waits for the ubuntu leg, so a PR that fails
+    # on ubuntu does not also pay for macOS. On PRs it only runs when the
+    # ubuntu leg's scope step says the change can behave differently on macOS
+    # (or ci:full is set); a skipped job still satisfies the required check.
+    # Every push to main runs it in full.
+    name: CLI Checks (macos-latest)
+    needs: ci
+    if: github.event_name != 'pull_request' || needs.ci.outputs.macos_required == 'true'
+    runs-on: macos-latest
+    steps: *cli-check-steps
 
   eai-cli-tests:
     name: ci/eai-cli-tests
