@@ -88,4 +88,4 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.21** (2026-11-30): Guide app authors to the approved browser CI hook (#3647).
+The current CLI release is **v3.20.22** (2026-12-14): Keep managed deploy waits through transient reads and scope workspace reads (#464).
