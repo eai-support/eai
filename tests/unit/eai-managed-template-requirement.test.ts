@@ -238,7 +238,7 @@ describe("managed source operation errors preserve safe public reasons (Issues20
     const operationId = `cli-managed-${'a'.repeat(32)}`;
     const error = await managedSourceResponseError(json({ operationId: `cli-managed-${'b'.repeat(32)}`, message: 'PRIVATE' }, 503), operationId);
     expect(error.details).toEqual({ httpStatus: 503, operationId });
-    expect(error.nextAction).toContain(`--retry ${operationId}`);
+    expect(error.nextAction).toContain(`--resume ${operationId}`);
     expect(JSON.stringify(error)).not.toContain('PRIVATE');
     expect(JSON.stringify(error)).not.toContain('b'.repeat(32));
   });

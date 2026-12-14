@@ -586,31 +586,78 @@ function mergeTenantManagementDetails(
   };
 }
 
+/**
+ * Whose management details (home region, HQ country, parent) a command reads beyond the membership
+ * list: nobody, the workspaces it names by ID or slug, or everyone for a listing.
+ */
+export type TenantManagementDetailScope = "none" | "all" | readonly string[];
+
+/** One read per workspace: a listing of many workspaces must not arrive at PublicAPI as one burst. */
+const MANAGEMENT_DETAIL_READS_IN_FLIGHT = 4;
+
+function needsTenantManagementDetails(
+  membership: TenantMembership,
+  scope: TenantManagementDetailScope,
+): boolean {
+  const inScope =
+    scope === "all" ||
+    (scope !== "none" &&
+      scope.some((key) => key === membership.id || key === membership.slug));
+  return (
+    inScope &&
+    !(membership.homeRegion && membership.hqCountryCode && membership.parentId !== undefined)
+  );
+}
+
+/** Details are best effort: a workspace whose read fails keeps what the membership list said. */
+async function readTenantManagementDetails(
+  client: PlatformAPIClient,
+  membership: TenantMembership,
+): Promise<TenantMembership> {
+  try {
+    const response = await client.getTenant(membership.id);
+    if (!response.ok) {
+      return membership;
+    }
+    return mergeTenantManagementDetails(membership, await response.json());
+  } catch {
+    return membership;
+  }
+}
+
 async function hydrateTenantMembershipManagementDetails(
   client: PlatformAPIClient,
   memberships: TenantMembership[],
+  scope: TenantManagementDetailScope,
 ): Promise<TenantMembership[]> {
-  return Promise.all(
-    memberships.map(async (membership) => {
-      if (
-        membership.homeRegion &&
-        membership.hqCountryCode &&
-        membership.parentId !== undefined
-      ) {
-        return membership;
-      }
-
-      try {
-        const response = await client.getTenant(membership.id);
-        if (!response.ok) {
-          return membership;
-        }
-        return mergeTenantManagementDetails(membership, await response.json());
-      } catch {
-        return membership;
-      }
-    }),
+  const hydrated = [...memberships];
+  const pending = memberships.flatMap((membership, index) =>
+    needsTenantManagementDetails(membership, scope) ? [index] : [],
   );
+  let cursor = 0;
+  const readUntilDone = async (): Promise<void> => {
+    while (cursor < pending.length) {
+      const index = pending[cursor];
+      cursor += 1;
+      hydrated[index] = await readTenantManagementDetails(client, memberships[index]);
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(MANAGEMENT_DETAIL_READS_IN_FLIGHT, pending.length) },
+      readUntilDone,
+    ),
+  );
+  return hydrated;
+}
+
+function tenantManagementClient(
+  publicApiUrl: string,
+  requestPolicy?: PublicApiRequestPolicy,
+): PlatformAPIClient {
+  return new PlatformAPIClient(publicApiUrl, "system", {
+    publicRequestRedirect: requestPolicy?.redirect,
+  });
 }
 
 export function findTenantMembership(
@@ -730,12 +777,16 @@ export function getStoredActiveTenant(
 /**
  * Load the caller's active workspace memberships. Only tenant-admin
  * memberships are returned unless `includeAllRoles` is set for read-only
- * listing; selection and app management stay admin-only.
+ * listing; selection and app management stay admin-only. Management details
+ * are read for `managementDetails` (every membership unless a caller narrows it).
  */
 export async function fetchTenantAdminMemberships(
   publicApiUrl?: string,
   requestPolicy?: PublicApiRequestPolicy,
-  options?: { includeAllRoles?: boolean },
+  options?: {
+    includeAllRoles?: boolean;
+    managementDetails?: TenantManagementDetailScope;
+  },
 ): Promise<{
   publicApiUrl: string;
   tokens: StoredTokens;
@@ -758,9 +809,7 @@ export async function fetchTenantAdminMemberships(
     throw new TenantMembershipAuthError(401);
   }
 
-  const client = new PlatformAPIClient(resolvedPublicApiUrl, "system", {
-    publicRequestRedirect: requestPolicy?.redirect,
-  });
+  const client = tenantManagementClient(resolvedPublicApiUrl, requestPolicy);
   const response = await client.listCurrentUserTenants();
 
   if (!response.ok) {
@@ -780,6 +829,7 @@ export async function fetchTenantAdminMemberships(
   const memberships = await hydrateTenantMembershipManagementDetails(
     client,
     visibleEntries.map(toTenantMembership),
+    options?.managementDetails ?? "all",
   );
 
   return {
@@ -830,7 +880,9 @@ export async function refreshTenantUsabilityStatus(
   membership?: TenantMembership;
   status: TenantUsabilityStatus;
 }> {
-  const fetched = await fetchTenantAdminMemberships(options?.publicApiUrl);
+  const fetched = await fetchTenantAdminMemberships(options?.publicApiUrl, undefined, {
+    managementDetails: [tenantId],
+  });
   const membership = findTenantMembership(fetched.memberships, tenantId);
   let status = evaluateTenantUsability(tenantId, fetched.memberships, {
     created: options?.created,
@@ -932,8 +984,18 @@ export async function resolveActiveTenantContext(options?: {
   const fetched = await fetchTenantAdminMemberships(
     options?.publicApiUrl || (await resolvePublicApiUrl(options?.projectRoot, options?.requestPolicy)),
     options?.requestPolicy,
+    { managementDetails: "none" },
   );
-  const { tokens, memberships } = fetched;
+  const { tokens } = fetched;
+  let { memberships } = fetched;
+  // Only the workspace this command ends up using needs its region and parent.
+  const readManagementDetails = async (scope: TenantManagementDetailScope): Promise<void> => {
+    memberships = await hydrateTenantMembershipManagementDetails(
+      tenantManagementClient(fetched.publicApiUrl, options?.requestPolicy),
+      memberships,
+      scope,
+    );
+  };
 
   if (memberships.length === 0) {
     throw new Error(
@@ -942,6 +1004,7 @@ export async function resolveActiveTenantContext(options?: {
   }
 
   let selected: TenantMembership | undefined;
+  let prompted = false;
   if (options?.tenantId) {
     selected = memberships.find(
       (tenant) =>
@@ -970,8 +1033,16 @@ export async function resolveActiveTenantContext(options?: {
         "Multiple active workspace admin memberships found. Run `eai workspace select` to choose one.",
       );
     } else {
+      // The prompt lists every workspace, so all of them are read first and the choice is already complete.
+      await readManagementDetails("all");
       selected = await promptForTenantSelection(memberships, fetched.publicApiUrl);
+      prompted = true;
     }
+  }
+  if (!prompted) {
+    const selectedId = selected.id;
+    await readManagementDetails([selectedId]);
+    selected = memberships.find((tenant) => tenant.id === selectedId) ?? selected;
   }
 
   const namedProfilePinsEndpoint = getActiveProfile() !== "default";

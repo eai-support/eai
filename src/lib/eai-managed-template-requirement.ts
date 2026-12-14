@@ -138,6 +138,7 @@ function templateComparison(
 export async function managedSourceResponseError(
   response: Response,
   knownOperationId?: string,
+  resumeCommand?: string,
 ): Promise<ManagedSourceError> {
   let body: unknown;
   try {
@@ -173,8 +174,10 @@ export async function managedSourceResponseError(
   }
   const guidance = response.status === 409 && code && Object.hasOwn(SOURCE_CONFLICT_GUIDANCE, code)
     ? SOURCE_CONFLICT_GUIDANCE[code] : undefined;
+  // Inspecting only reads; --retry may upload source again, so it is not the way to look.
   const nextAction = operationId
-    ? `Keep the original recovery receipt and inspect operation ${operationId} with --retry ${operationId}; do not start another publication while its outcome is unknown.`
+    ? `Keep the original recovery receipt and inspect operation ${operationId} with ${resumeCommand
+      ?? `--resume ${operationId}, using the same app, tenant, target tenant and environment flags`}; do not start another publication while its outcome is unknown.`
     : "Check the earlier publish output and saved recovery receipt for an operation reference. Ask EAI support to confirm the outcome before starting another publication.";
   return new ManagedSourceError(
     guidance && code ? code : "MANAGED_SOURCE_UNAVAILABLE",

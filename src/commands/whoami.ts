@@ -57,7 +57,9 @@ export const whoamiCommand = new Command('whoami')
       out.info(`Run ${chalk.cyan('eai workspace select')} to choose the workspace to work with.`);
     } else {
       try {
-        const memberships = await fetchTenantAdminMemberships(publicApiUrl);
+        const memberships = await fetchTenantAdminMemberships(publicApiUrl, undefined, {
+          managementDetails: "none",
+        });
         out.info(`Workspace memberships: ${memberships.memberships.length}`);
       } catch {
         // whoami should still work even if the membership lookup fails

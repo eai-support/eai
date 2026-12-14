@@ -79,20 +79,31 @@ export class ManagedDeployFailure extends Error {
     readonly code: string,
     message: string,
     readonly nextAction: string,
+    /** Lets a waiting status poll tell a transient answer from a final one; it is never printed. */
+    readonly httpStatus?: number,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
-export function fail(code: string, message: string, nextAction: string): never {
-  throw new ManagedDeployFailure(code, message, nextAction);
+export function fail(code: string, message: string, nextAction: string, httpStatus?: number, options?: ErrorOptions): never {
+  throw new ManagedDeployFailure(code, message, nextAction, httpStatus, options);
 }
 
-/** A timed-out read cannot justify redispatch or replacement of the original authority. */
-export function failOperationReadTimeout(operationId: string, message: string): never {
+/**
+ * A timed-out read cannot justify redispatch or replacement of the original authority. A caller that
+ * knows the exact observe-only command passes it, so the next step is to look, not to act.
+ */
+export function failOperationReadTimeout(
+  operationId: string, message: string, options: { resumeCommand?: string; cause?: unknown } = {},
+): never {
   fail(
     "SOURCE_OPERATION_TIMEOUT", message,
-    `Keep the original recovery receipt and use --retry ${operationId} against its saved gateway; do not dispatch a duplicate workflow.`,
+    options.resumeCommand
+      ? `Keep the original recovery receipt and continue observing with: ${options.resumeCommand}; do not dispatch a duplicate workflow.`
+      : `Keep the original recovery receipt and use --retry ${operationId} against its saved gateway; do not dispatch a duplicate workflow.`,
+    undefined, options.cause === undefined ? undefined : { cause: options.cause },
   );
 }
 
@@ -270,6 +281,7 @@ export async function requireApiSuccess(
       code,
       apiMessage(payload, `${response.status} ${response.statusText}`),
       nextAction(payload, response.status),
+      response.status,
     );
   }
   return payload;
