@@ -11,8 +11,7 @@
   rather than installs, the Linux CSS bindings. A customer-owned app adopting
   the new workflow may need to refresh its dependencies first; see the
   template's [Zod 4 migration notes](https://github.com/eai-support/eai-app-template/blob/v1.0.31/README.md#migrating-existing-apps-to-zod-4).
-  TEST selects v1.0.31 once Infra2025 publishes its pins; PROD stays on
-  v1.0.27, so no release is published from this change.
+  TEST and PROD (AE, CC and SWC) select v1.0.31.
 
 - Add repeatable `--allow-ignored-file` approval for exact Git-ignored paths in
   EAI-managed deployment and source validation. Unapproved paths block upload,
