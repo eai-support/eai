@@ -1,7 +1,7 @@
 ---
 generated: true
-generated_at: "2026-11-30T06:30:35.137Z"
-source_commit: "29bc5b987e0034105e96fa1d9d834d342a9ace99"
+generated_at: "2026-12-14T05:23:05.948Z"
+source_commit: "a6755d31f8708116110de95aeefc84755935f055"
 ---
 # EAI CLI — API Reference
 

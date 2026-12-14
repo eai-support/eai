@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.21 |
-| Released | 2026-11-30 |
-| Last Material Change | Guide app authors to the approved browser CI hook (#3647) |
-| Source Commit | `29bc5b987e0034105e96fa1d9d834d342a9ace99` |
+| Version | 3.20.22 |
+| Released | 2026-12-14 |
+| Last Material Change | Keep managed deploy waits through transient reads and scope workspace reads (#464) |
+| Source Commit | `a6755d31f8708116110de95aeefc84755935f055` |
 
 
 ## Install
