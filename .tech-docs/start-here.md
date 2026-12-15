@@ -88,4 +88,4 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.22** (2026-12-14): Keep managed deploy waits through transient reads and scope workspace reads (#464).
+The current CLI release is **v3.20.23** (2026-12-15): Keep Object Type reads stable when tenant details change (#3850).
