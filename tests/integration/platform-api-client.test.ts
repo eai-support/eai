@@ -12,6 +12,7 @@ vi.mock('../../src/lib/auth.js', () => ({
 import { INIT_APP_CREATE_REQUEST_TIMEOUT_MS, MANAGED_PUBLIC_REQUEST_TIMEOUT_MS, MANAGED_RUNTIME_SETUP_TIMEOUT_MS, MANAGED_SOURCE_UPLOAD_TIMEOUT_MS, PlatformAPIClient, isChildTenantCreateRequest, isManagedPublicRequestTimeout, parseApiError, readManagedPublicResponseText, withPublicRequestObservation } from '../../src/lib/api.js'
 import { getAccessToken } from '../../src/lib/auth.js'
 import { pollExactOperation, readExactOperation } from '../../src/commands/eai-managed-deploy-operation.js'
+import { readConsistentObjectTypes } from '../../src/lib/object-type-export.js'
 
 describe('app deletion owner and target transport', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -767,7 +768,7 @@ describe('PlatformAPIClient', () => {
       expect(() => withPublicRequestObservation({ request: { publicApiUrl: gateway, tenantId: 'owned-tenant' } }, response)).toThrow('exact unredirected')
     })
 
-  test('preserves exact tenant filter, stable sorting and bounded deadlines on every type export page', async () => {
+  test('[3850-types-pull-depth-zero:AC-1] preserves exact tenant filter, depth=0, stable sorting and bounded deadlines on every type export page', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'))
     const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'owned-tenant')
     for (const page of [1, 2, 3]) await client.getPublishedObjectTypes({ page, limit: 100, sort: 'id', timeoutMs: 500 })
@@ -776,12 +777,57 @@ describe('PlatformAPIClient', () => {
       const url = new URL(String(input))
       expect(url.pathname).toBe('/public/v4/data/resources/object-types')
       expect(url.searchParams.get('where[tenant][equals]')).toBe('owned-tenant')
+      expect(url.searchParams.get('depth')).toBe('0')
       expect(url.searchParams.get('page')).toBe(String(index + 1))
       expect(url.searchParams.get('sort')).toBe('id')
       expect(url.searchParams.get('limit')).toBe('100')
       expect(url.searchParams.has('where[status][equals]')).toBe(false)
       expect(options?.headers).toMatchObject({ 'X-Tenant-Id': 'owned-tenant', Authorization: 'Bearer <fixture-access-token>' })
       expect(options?.signal).toBeInstanceOf(AbortSignal)
+    }
+  })
+
+  test('[3850-types-pull-depth-zero:AC-1] sends depth=0 on default published object type reads', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+    const client = new PlatformAPIClient('https://example.test', 'tenant-123')
+    await client.getPublishedObjectTypes()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    const calledUrl = new URL(String(url))
+    expect(calledUrl.pathname).toBe('/v4/data/resources/object-types')
+    expect(calledUrl.searchParams.get('depth')).toBe('0')
+    expect(calledUrl.searchParams.get('limit')).toBe('100')
+    expect(calledUrl.searchParams.get('sort')).toBe('name')
+    expect(calledUrl.searchParams.get('where[tenant][equals]')).toBe('tenant-123')
+    expect(init?.method).toBe('GET')
+  })
+
+  test('[3850-types-pull-depth-zero:AC-2] readConsistentObjectTypes sends depth=0 on both scans and accepts unpopulated string tenant IDs', async () => {
+    const pageBody = {
+      docs: [{ id: 'ot-1', name: 'EngagementCharter', slug: 'engagement-charter', tenant: 'owned-tenant', properties: [] }],
+      totalDocs: 1,
+      totalPages: 1,
+      limit: 100,
+      page: 1,
+      pagingCounter: 1,
+      hasPrevPage: false,
+      hasNextPage: false,
+      prevPage: null,
+      nextPage: null,
+    }
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(pageBody), { status: 200 }))
+    const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'owned-tenant')
+    const docs = await readConsistentObjectTypes(client, 'owned-tenant')
+    expect(docs).toEqual(pageBody.docs)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    for (const [input] of fetch.mock.calls) {
+      const url = new URL(String(input))
+      expect(url.pathname).toBe('/public/v4/data/resources/object-types')
+      expect(url.searchParams.get('depth')).toBe('0')
+      expect(url.searchParams.get('sort')).toBe('id')
+      expect(url.searchParams.get('limit')).toBe('100')
+      expect(url.searchParams.get('page')).toBe('1')
+      expect(url.searchParams.get('where[tenant][equals]')).toBe('owned-tenant')
     }
   })
 
@@ -1207,6 +1253,7 @@ describe('PlatformAPIClient', () => {
     const [url, init] = fetchMock.mock.calls[0]
     const parsed = new URL(String(url))
     expect(parsed.pathname).toBe('/v4/data/resources/object-types')
+    expect(parsed.searchParams.get('depth')).toBe('0')
     expect(JSON.parse(parsed.searchParams.get('where')!)).toEqual({and: [
       {tenant: {equals: 'runtime-1'}},
       {or: [{ name: {in: ['BoardAppUser', 'Topic']} }, {slug: {in: ['boardappuser', 'topic']}}]},
@@ -1229,6 +1276,7 @@ describe('PlatformAPIClient', () => {
 
     expect(calledUrl.origin).toBe('https://example.test')
     expect(calledUrl.pathname).toBe('/v4/data/resources/object-types')
+    expect(calledUrl.searchParams.get('depth')).toBe('0')
     expect(calledUrl.searchParams.get('limit')).toBe('100')
     expect(calledUrl.searchParams.get('where[tenant][equals]')).toBe('tenant-123')
     expect(init?.method).toBe('GET')

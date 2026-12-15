@@ -204,7 +204,7 @@ describe('Object Type pull source and response contract', () => {
     });
 
   test.each(['src/eai.config/object-types.generated.ts', 'src/types/generated.ts', 'custom folder/deeper/generated.ts'])
-    ('writes compiler-compatible source with an exact model import for %s and preserves all remote data', async output => {
+    ('[3850-types-pull-depth-zero:AC-2] writes compiler-compatible source with an exact model import for %s and preserves all remote data', async output => {
       const env = await createTestEnvironment();
       try {
         const model = join(env.dir, 'src', 'eai.config', 'object-types.ts'); await mkdir(dirname(model), { recursive: true }); await writeFile(model, modelSource);
@@ -220,6 +220,32 @@ describe('Object Type pull source and response contract', () => {
         expect(await readFile(model, 'utf8')).toBe(modelSource);
       } finally { await env.cleanup(); }
     });
+
+  test('[3850-types-pull-depth-zero:AC-2] pulls object types through PlatformAPIClient with depth=0 and unpopulated string tenant IDs', async () => {
+    const env = await createTestEnvironment();
+    vi.stubEnv('EAI_ACCESS_TOKEN', '<fixture-access-token>');
+    try {
+      const docs = [{ ...documents[0], tenant: tenantId }];
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(pullPage(docs)), { status: 200 }));
+      const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', tenantId);
+      const result = await pullObjectTypesToFile(client, tenantId, env.dir, 'src/types/generated.ts');
+      expect(result).toEqual({ count: 1, outputPath: join(env.dir, 'src/types/generated.ts') });
+      expect(decodedSource(await readFile(result.outputPath, 'utf8'))).toEqual({ [tenantId]: docs });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      for (const [input] of fetchMock.mock.calls) {
+        const url = new URL(String(input));
+        expect(url.pathname).toBe('/public/v4/data/resources/object-types');
+        expect(url.searchParams.get('depth')).toBe('0');
+        expect(url.searchParams.get('limit')).toBe('100');
+        expect(url.searchParams.get('sort')).toBe('id');
+        expect(url.searchParams.get('page')).toBe('1');
+        expect(url.searchParams.get('where[tenant][equals]')).toBe(tenantId);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await env.cleanup();
+    }
+  });
 
   test('serialized tenant keys and data cannot become executable source syntax', () => {
     const key = "owned' }; throw new Error('unsafe'); //";
