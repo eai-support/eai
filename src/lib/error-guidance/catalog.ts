@@ -1243,20 +1243,20 @@ export const errorGuidanceCatalog = [
   {
     code: 'E280',
     reasonCode: 'workflow_operator_required',
-    title: 'Workflow runtime binding requires operator assistance.',
+    title: 'Workflow runtime binding is not provisioned yet.',
     category: 'workflow',
     severity: 'warning',
     appliesTo: ['workflow.readiness', 'workflow.status', 'workflow.request', 'chat.send', 'chat.stream'],
     publicSafe: true,
     why: [
-      'The workspace and workflow key are recognized, but an executable runtime binding is not available yet.',
-      'Some workflow bindings require an operator-assisted request before chat or workflow execution can run.',
-      'The CLI should request the binding only when readiness reports operator_required.',
+      'The workspace and workflow key are recognized, but an executable runtime binding is not provisioned yet.',
+      'Self-serve runtime binding is available via eai workflow provision --bind-ai-runtime using a workspace integration key or platform-managed azure-openai.',
+      'Legacy eai workflow request only checks and reports runtime binding status; it does not notify or queue a ticket for a platform operator.',
     ],
     evidenceToCheck: [
       'workflow readiness status and reason code.',
       'workflow status for the specific workflow key.',
-      'request ID returned by eai workflow request.',
+      'AI provider integration key (or platform-managed azure-openai) and model name.',
     ],
     diagnostics: [
       {
@@ -1272,22 +1272,22 @@ export const errorGuidanceCatalog = [
     ],
     fixes: [
       {
-        command: 'eai workflow request <workflow-key> --reason "<reason>"',
-        purpose: 'Request operator-assisted runtime binding for this workspace and workflow.',
+        command: 'eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>',
+        purpose: 'Provision the workflow config and self-serve AI runtime binding for this workspace and app.',
         mutates: true,
-        when: 'Run only when readiness or status reports operator_required.',
+        when: 'Run when readiness or status reports runtime_workflow_not_bound or operator_required.',
       },
     ],
     retry: {
       allowed: true,
       maxAttempts: 2,
       backoffSeconds: [30, 60],
-      stopWhen: ['A workflow request is already queued or the status remains operator_required.'],
+      stopWhen: ['Workflow status remains unbound after running eai workflow provision --bind-ai-runtime.'],
     },
     escalation: {
       audience: 'platform-support',
-      neededWhen: ['The workflow request is queued but does not progress.'],
-      include: ['workflow key', 'request ID', 'active workspace slug', 'CLI version'],
+      neededWhen: ['Self-serve eai workflow provision --bind-ai-runtime fails or workflow status remains unbound.'],
+      include: ['workflow key', 'app key', 'active workspace slug', 'CLI version'],
     },
     safety: {
       mutatesState: true,
@@ -1297,7 +1297,7 @@ export const errorGuidanceCatalog = [
     },
     match: [
       {
-        messageIncludes: ['operator_required'],
+        messageIncludes: ['operator_required', 'runtime_workflow_not_bound'],
       },
     ],
   },

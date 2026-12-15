@@ -885,4 +885,28 @@ describe("eai workflow", () => {
       ],
     });
   });
+
+  test("[3874-workflow-cli-wording:AC-1][3874-workflow-cli-wording:AC-2] provision and request help text accurately document --ai-provider and self-serve binding", () => {
+    const provisionCmd = workflowCommand.commands.find(
+      (cmd) => cmd.name() === "provision",
+    );
+    const requestCmd = workflowCommand.commands.find(
+      (cmd) => cmd.name() === "request",
+    );
+
+    const provisionHelp = (provisionCmd?.helpInformation() ?? "").replace(/\s+/g, " ");
+    const requestHelp = (requestCmd?.helpInformation() ?? "").replace(/\s+/g, " ");
+
+    expect(provisionHelp).toContain(
+      "Workspace AI provider integration key, or platform-managed azure-openai",
+    );
+    expect(requestCmd?.description()).toContain("legacy operator-override check");
+    expect(requestCmd?.description()).toContain(
+      "eai workflow provision --bind-ai-runtime",
+    );
+    expect(requestHelp).not.toContain(
+      "Request an operator-assisted runtime workflow binding",
+    );
+    expect(requestHelp).not.toContain("for the platform operator");
+  });
 });

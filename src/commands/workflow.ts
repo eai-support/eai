@@ -219,7 +219,7 @@ workflowCommand
   .option('--stage-env <mapping>', 'Env mapping KEY=stage-id. Repeat for stage env vars.', collect, [])
   .option('--workflow-env-key <key>', 'Env key for the workflow id')
   .option('--bind-ai-runtime', 'Also create shared-ai-profile and shared-chatbot-config records for the stages', false)
-  .option('--ai-provider <integrationKey>', 'Workspace integration key for the AI provider')
+  .option('--ai-provider <integrationKey>', 'Workspace AI provider integration key, or platform-managed azure-openai')
   .option('--ai-model <model>', 'AI model/deployment name for the workflow runtime')
   .option('--ai-profile-key <key>', 'Reusable shared-ai-profile key (defaults to <workflow>-default-model)')
   .option('--stage-prompt <stage=prompt>', 'Prompt content for a stage. Repeat for multiple stages.', collect, [])
@@ -480,11 +480,11 @@ workflowCommand
 
 workflowCommand
   .command('request')
-  .description('Request an operator-assisted runtime workflow binding')
+  .description('Check runtime workflow binding status (legacy operator-override check; use `eai workflow provision --bind-ai-runtime` for self-serve binding)')
   .argument('<workflow-key>', 'Public workflow key, for example strategy-monitor')
-  .option('--workspace, --tenant <id>', 'Workspace ID to request for (defaults to active workspace)')
+  .option('--workspace, --tenant <id>', 'Workspace ID to check (defaults to active workspace)')
   .option('--display-name <name>', 'Human-readable workflow display name')
-  .option('--reason <reason>', 'Short reason to include for the platform operator')
+  .option('--reason <reason>', 'Short reason to record with the runtime binding check')
   .option('--format <format>', 'Output format: text or json', 'text')
   .action(async (
     workflowKey: string,
