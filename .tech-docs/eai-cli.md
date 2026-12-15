@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.22 |
-| Released | 2026-12-14 |
-| Last Material Change | Keep managed deploy waits through transient reads and scope workspace reads (#464) |
-| Source Commit | `a6755d31f8708116110de95aeefc84755935f055` |
+| Version | 3.20.23 |
+| Released | 2026-12-15 |
+| Last Material Change | Keep Object Type reads stable when tenant details change (#3850) |
+| Source Commit | `3d504b4ffe9eb928d392659731dab575d8c8c3b5` |
 
 
 ## Install

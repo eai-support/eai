@@ -1,5 +1,5 @@
 # EAI CLI — Full Documentation
-> Source documentation bundle for `@enterpriseai/cli` package source v3.20.22. This snapshot does not certify release-channel publication.
+> Source documentation bundle for `@enterpriseai/cli` package source v3.20.23. This snapshot does not certify release-channel publication.
 > Generated from the public documentation set plus current CLI help output.
 
 ## Install
@@ -1053,7 +1053,7 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.22** (2026-12-14): Keep managed deploy waits through transient reads and scope workspace reads (#464).
+The current CLI release is **v3.20.23** (2026-12-15): Keep Object Type reads stable when tenant details change (#3850).
 
 ---
 
@@ -1104,10 +1104,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.22 |
-| Released | 2026-12-14 |
-| Last Material Change | Keep managed deploy waits through transient reads and scope workspace reads (#464) |
-| Source Commit | `a6755d31f8708116110de95aeefc84755935f055` |
+| Version | 3.20.23 |
+| Released | 2026-12-15 |
+| Last Material Change | Keep Object Type reads stable when tenant details change (#3850) |
+| Source Commit | `3d504b4ffe9eb928d392659731dab575d8c8c3b5` |
 
 
 ## Install
@@ -3118,7 +3118,7 @@ Acceptance is not completion. A job with failed stages or `completed_with_errors
 # Error Guidance
 
 This page lists the public-safe error guidance bundled with `@enterpriseai/cli`
-v3.20.22. The same catalog powers human stderr output, JSON output for AI
+v3.20.23. The same catalog powers human stderr output, JSON output for AI
 agents, and `eai errors explain`.
 
 Agents should run read-only diagnostics first, run mutating fixes only when they
