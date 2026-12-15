@@ -239,7 +239,7 @@ Examples:
       --stage suggest-improvements:"Suggest improvements" \\
       --stage-env WORKFLOW_ANALYZE_STAGE=analyze-process \\
       --stage-env WORKFLOW_GENERATE_STAGE=generate-workflow \\
-      --stage-env WORKFLOW_SUGGESTIONS_STAGE=suggest-improvements
+      --stage-env WORKFLOW_SUGGESTIONS_STAGE=suggest-improvements \\
       --bind-ai-runtime --ai-provider azure-openai --ai-model gpt-5.1-chat
 
   $ eai workflow provision onboarding --app hr-helper --stage intake --stage review --write-local-env

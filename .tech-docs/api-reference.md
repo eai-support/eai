@@ -792,7 +792,7 @@ Provision a usecase-agnostic workflow config and bind it to a workspace app. Opt
 - `--stage-prompt <stage=prompt>` — Prompt content for a stage (repeatable)
 - `--workflow-env-key <key>` — Env key for the workflow id
 - `--bind-ai-runtime` — Also create `shared-ai-profile` and `shared-chatbot-config` records
-- `--ai-provider <integrationKey>` — Workspace integration key for the AI provider
+- `--ai-provider <integrationKey>` — Workspace AI provider integration key, or platform-managed `azure-openai`
 - `--ai-model <model>` — AI model/deployment name
 - `--ai-profile-key <key>` — Reusable `shared-ai-profile` key
 - `--status <status>` — `active` or `draft` (default: `active`)
@@ -840,19 +840,19 @@ Check whether a workflow key has an executable runtime binding.
 **Platform API Endpoints Used**:
 - `GET /v4/workflows/runtime/{workflowKey}/status?tenant_id=...`
 
-**Possible statuses**: `available`, `operator_required`, `paid_upgrade_required`, `rate_limited`, `blocked`, `unsupported`
+**Possible statuses**: `available`, `not_ready`, `operator_required`, `paid_upgrade_required`, `rate_limited`, `blocked`, `unsupported`
 
 ---
 
 #### `eai workflow request <workflow-key>`
-Request an operator-assisted runtime workflow binding.
+Check runtime workflow binding status (legacy operator-override check; use `eai workflow provision --bind-ai-runtime` for self-serve binding).
 
 **Arguments**: `<workflow-key>`
 
 **Options**:
-- `--workspace <id>` — Workspace to request for (legacy alias: `--tenant`; default: active workspace)
+- `--workspace <id>` — Workspace to check (legacy alias: `--tenant`; default: active workspace)
 - `--display-name <name>` — Human-readable workflow display name
-- `--reason <reason>` — Short reason for the platform operator
+- `--reason <reason>` — Short reason to record with the runtime binding check
 - `--format <format>` — Output format (text|json, default: text)
 
 **Platform API Endpoints Used**:
@@ -1474,7 +1474,7 @@ scripts. Existing presentation files remain protected references.
 
 ### Workflows
 - `GET /v4/workflows/runtime/{workflowKey}/status` — Runtime workflow status
-- `POST /v4/workflows/runtime-requests` — Request an operator-assisted binding
+- `POST /v4/workflows/runtime-requests` — Check runtime workflow binding status / legacy operator-override check
 
 ### Integrations
 - `GET /v4/integrations/builder/readiness` — Builder readiness check
