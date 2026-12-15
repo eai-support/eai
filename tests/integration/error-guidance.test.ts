@@ -715,4 +715,30 @@ describe('eai errors command', () => {
       ]),
     );
   });
+
+  test('[3874-workflow-cli-wording:AC-3] E280 guidance steers to self-serve workflow provision --bind-ai-runtime', () => {
+    const entry = findGuidanceByCodeOrReason('E280');
+    expect(entry).toBeDefined();
+    expect(entry?.fixes[0]?.command).toContain('eai workflow provision <workflow-key>');
+    expect(entry?.fixes[0]?.command).toContain('--bind-ai-runtime --ai-provider azure-openai');
+    expect(entry?.why.join(' ')).toContain('does not notify or queue a ticket for a platform operator');
+
+    const textError = formatError(ErrorCode.E280);
+    expect(textError).toContain('eai workflow provision <workflow-key>');
+    expect(textError).toContain('--bind-ai-runtime --ai-provider azure-openai');
+  });
+
+  test('[3874-workflow-cli-wording:AC-4] generated error guidance JSON and CLI explain output match E280 wording', async () => {
+    const result = await runCommand(ctx, 'eai errors explain E280 --format json');
+    expect(result.exitCode).toBe(0);
+    const parsed = JSON.parse(result.stdout) as {
+      ok: boolean;
+      guidance: { code: string; fixes: Array<{ command?: string }>; why: string[] };
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.guidance.code).toBe('E280');
+    expect(parsed.guidance.fixes[0]?.command).toContain('eai workflow provision <workflow-key>');
+    expect(parsed.guidance.fixes[0]?.command).toContain('--bind-ai-runtime --ai-provider azure-openai');
+    expect(parsed.guidance.why.join(' ')).toContain('does not notify or queue a ticket for a platform operator');
+  });
 });

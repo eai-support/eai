@@ -417,10 +417,10 @@ Development Workflows:
   eai resources list User --limit 10
   eai resources get User <id>
 
-  # Check AI runtime workflow readiness before using chat
+  # Check AI runtime workflow readiness or provision self-serve binding
   eai workflow readiness strategy-monitor
   eai workflow status strategy-monitor
-  eai workflow request strategy-monitor --reason "CEO strategy cockpit"
+  eai workflow provision strategy-monitor --app <app-key> --stage chat --bind-ai-runtime --ai-provider azure-openai --ai-model <model>
 
   # Check login, workspace, and API connectivity
   eai verify && eai doctor

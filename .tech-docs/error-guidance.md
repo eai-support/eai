@@ -33,7 +33,7 @@ are explicitly listed, and stop when a stop condition matches.
 | `E275` | `resource_search_embedding_required` | Semantic resource search is not ready for this workspace. |
 | `E276` | `resource_mutation_contract_invalid` | The PublicAPI v4 resource mutation contract is invalid. |
 | `E277` | `resource_version_conflict` | Resource version conflict; the record changed before this update ran. |
-| `E280` | `workflow_operator_required` | Workflow runtime binding requires operator assistance. |
+| `E280` | `workflow_operator_required` | Workflow runtime binding is not provisioned yet. |
 | `E244` | `tenant_data_install_no_match` | workspace data/schema setup is not fully provisioned. |
 | `E251` | `subscription_inactive` | The workspace subscription is not active, so new capabilities cannot be provisioned. |
 | `E252` | `capability_not_in_plan` | This capability is not included in the workspace plan. |
@@ -671,7 +671,7 @@ None.
 - request ID
 - CLI version
 
-## E280: Workflow runtime binding requires operator assistance.
+## E280: Workflow runtime binding is not provisioned yet.
 
 | Field | Value |
 | --- | --- |
@@ -681,9 +681,9 @@ None.
 
 ### Why This Might Happen
 
-- The workspace and workflow key are recognized, but an executable runtime binding is not available yet.
-- Some workflow bindings require an operator-assisted request before chat or workflow execution can run.
-- The CLI should request the binding only when readiness reports operator_required.
+- The workspace and workflow key are recognized, but an executable runtime binding is not provisioned yet.
+- Self-serve runtime binding is available via eai workflow provision --bind-ai-runtime using a workspace integration key or platform-managed azure-openai.
+- Legacy eai workflow request only checks and reports runtime binding status; it does not notify or queue a ticket for a platform operator.
 
 ### Diagnostics
 
@@ -692,16 +692,16 @@ None.
 
 ### Fixes
 
-- `eai workflow request <workflow-key> --reason "<reason>"` (changes state) — Request operator-assisted runtime binding for this workspace and workflow. Run only when readiness or status reports operator_required.
+- `eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>` (changes state) — Provision the workflow config and self-serve AI runtime binding for this workspace and app. Run when readiness or status reports runtime_workflow_not_bound or operator_required.
 
 ### Stop Conditions
 
-- A workflow request is already queued or the status remains operator_required.
+- Workflow status remains unbound after running eai workflow provision --bind-ai-runtime.
 
 ### Escalation Evidence
 
 - workflow key
-- request ID
+- app key
 - active workspace slug
 - CLI version
 

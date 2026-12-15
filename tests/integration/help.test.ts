@@ -199,4 +199,30 @@ describe('CLI help output', () => {
     expect(result.stdout).toContain('--no-wait');
     expect(result.stdout).toContain('--format <format>');
   });
+
+  test('[3874-workflow-cli-wording:AC-1] workflow provision help documents platform-managed azure-openai for --ai-provider', async () => {
+    const result = await runCommand(ctx, 'eai workflow provision --help');
+
+    expect(result.exitCode).toBe(0);
+    const help = result.stdout.replace(/\s+/g, ' ');
+    expect(help).toContain('Workspace AI provider integration key, or platform-managed azure-openai');
+  });
+
+  test('[3874-workflow-cli-wording:AC-2] workflow request help and top-level help steer builders to self-serve workflow provision', async () => {
+    const [requestResult, topResult] = await Promise.all([
+      runCommand(ctx, 'eai workflow request --help'),
+      runCommand(ctx, 'eai --help'),
+    ]);
+
+    expect(requestResult.exitCode).toBe(0);
+    const requestHelp = requestResult.stdout.replace(/\s+/g, ' ');
+    expect(requestHelp).toContain('legacy operator-override check');
+    expect(requestHelp).toContain('eai workflow provision --bind-ai-runtime');
+    expect(requestHelp).not.toContain('Request an operator-assisted runtime workflow binding');
+    expect(requestHelp).not.toContain('for the platform operator');
+
+    expect(topResult.exitCode).toBe(0);
+    expect(topResult.stdout).toContain('eai workflow provision strategy-monitor');
+    expect(topResult.stdout).toContain('--bind-ai-runtime --ai-provider azure-openai');
+  });
 });

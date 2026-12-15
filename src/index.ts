@@ -181,10 +181,10 @@ ${chalk.bold('Development Workflows:')}
   ${chalk.cyan('eai resources list User --limit 10')}
   ${chalk.cyan('eai resources get User <id>')}
 
-  ${chalk.dim('# Check AI runtime workflow readiness before using chat')}
+  ${chalk.dim('# Check AI runtime workflow readiness or provision self-serve binding')}
   ${chalk.cyan('eai workflow readiness strategy-monitor')}
   ${chalk.cyan('eai workflow status strategy-monitor')}
-  ${chalk.cyan('eai workflow request strategy-monitor --reason "CEO strategy cockpit"')}
+  ${chalk.cyan('eai workflow provision strategy-monitor --app <app-key> --stage chat --bind-ai-runtime --ai-provider azure-openai --ai-model <model>')}
 
   ${chalk.dim('# Check login, workspace, and API connectivity')}
   ${chalk.cyan('eai verify && eai doctor')}

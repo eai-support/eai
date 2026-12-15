@@ -160,8 +160,8 @@ export const errorCatalog: Record<ErrorCode, Omit<ErrorDefinition, 'code'>> = {
     suggestion: 'Fetch the current record with `eai resources get <type> <id> --format json` and retry with the latest `--version`',
   },
   [ErrorCode.E280]: {
-    message: 'Workflow runtime binding requires operator assistance',
-    suggestion: 'Run `eai workflow status <workflow-key> --format json`, then `eai workflow request <workflow-key> --reason "<reason>"` if status is operator_required',
+    message: 'Workflow runtime binding is not provisioned for this workspace',
+    suggestion: 'Run `eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>` for self-serve binding, or `eai workflow status <workflow-key> --format json` to inspect current status',
   },
 
   // Validation errors (E300-E399)
