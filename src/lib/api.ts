@@ -1728,6 +1728,7 @@ export class PlatformAPIClient {
     }
     const params = buildPayloadEqualsParams(options?.matching?.length ? {} : filters, {
       limit: Math.min(options?.limit ?? 100, 100),
+      depth: 0,
       sort: options?.sort ?? 'name',
       ...(options?.page === undefined ? {} : { page: options.page }),
     });
