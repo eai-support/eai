@@ -1827,8 +1827,7 @@ async function resolveAppBindingFallback(
   runtimeTenantId: string,
 ): Promise<AppBinding | undefined> {
   try {
-    const binding = await resolveAppBinding(client, appKey, runtimeTenantId);
-    return binding.enrollmentOwnerTenantId !== runtimeTenantId ? binding : undefined;
+    return await resolveAppBinding(client, appKey, runtimeTenantId);
   } catch (err) {
     const message = errMsg(err);
     if (isNotFoundOrUnresolvedBindingError(message)) {
@@ -1912,8 +1911,11 @@ verticalCommand
           );
         }
         companyTenantId = binding.enrollmentOwnerTenantId;
-        targetTenantId = options.targetTenantId ?? binding.runtimeTenantId;
-        client = createAppManagementClient(ctx, companyTenantId);
+        targetTenantId = options.targetTenantId
+          ?? (binding.enrollmentOwnerTenantId !== binding.runtimeTenantId ? binding.runtimeTenantId : undefined);
+        if (companyTenantId !== ctx.tenantId) {
+          client = createAppManagementClient(ctx, companyTenantId);
+        }
       }
     }
 
@@ -1933,9 +1935,10 @@ verticalCommand
         spinner?.fail('Failed to read source-unknown deployment handoff status');
         fail(errMsg(err), { format });
       }
-      if (binding) {
+      if (binding && binding.enrollmentOwnerTenantId !== companyTenantId) {
         companyTenantId = binding.enrollmentOwnerTenantId;
-        targetTenantId = options.targetTenantId ?? binding.runtimeTenantId;
+        targetTenantId = options.targetTenantId
+          ?? (binding.enrollmentOwnerTenantId !== binding.runtimeTenantId ? binding.runtimeTenantId : undefined);
         client = createAppManagementClient(ctx, companyTenantId);
         res = await client.getLatestSourceUnknownDeployment(
           companyTenantId,

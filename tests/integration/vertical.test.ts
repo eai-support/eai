@@ -2924,6 +2924,57 @@ describe('eai app', () => {
     expect(jsonError.error.message).toContain('No app found for missing-app');
   });
 
+  test('3881-source-unknown-status-target:AC-4 accepts same-workspace /binding fallback without adding targetTenantId', async () => {
+    await seedLoggedInTenant();
+    const bindingUrl = `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/binding`;
+    const latestUrl = `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/source-unknown/deployments/latest`;
+    const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = requestUrl(input);
+      const method = requestMethod(init);
+      if (url === `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/management` && method === 'GET') {
+        return jsonResponse({ id: COMPANY_TENANT_ID, homeRegion: 'au', parentTenantId: null });
+      }
+      if (url.startsWith(`${API_BASE}/v4/data/resources/${COMPANY_TENANT_ID}/tenant-vertical-enrollment`) && method === 'GET') {
+        return jsonResponse({ docs: [] });
+      }
+      if (url === bindingUrl && method === 'GET') {
+        return jsonResponse({
+          enrollmentId: 'app-1',
+          enrollmentOwnerTenantId: COMPANY_TENANT_ID,
+          runtimeTenantId: COMPANY_TENANT_ID,
+          appKey: 'planning-portal',
+          version: 1,
+          bindingVersion: 1,
+          bindingStatus: 'resolved',
+          capabilities: {
+            read: true, configure: true, readiness: true, source: true, deploy: true, delete: false, manageObjectTypes: false,
+          },
+        });
+      }
+      if (url === latestUrl && method === 'GET') {
+        return jsonResponse({ status: 'active', deploymentRequestId: 'source-unknown-deploy-1' });
+      }
+      return jsonResponse({ message: `Unhandled request: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--format', 'json',
+    ], { from: 'user' });
+
+    expect(fetchMock).toHaveBeenCalledWith(bindingUrl, expect.objectContaining({ method: 'GET' }));
+    expect(fetchMock).toHaveBeenCalledWith(latestUrl, expect.objectContaining({ method: 'GET' }));
+    const jsonOutput = JSON.parse(stdoutSpy.mock.calls.flat().join('')) as Record<string, unknown>;
+    expect(jsonOutput).toMatchObject({
+      tenantId: COMPANY_TENANT_ID,
+      appKey: 'planning-portal',
+      sourceMode: 'source-unknown',
+      response: { status: 'active', deploymentRequestId: 'source-unknown-deploy-1' },
+    });
+    expect(Object.hasOwn(jsonOutput, 'targetTenantId')).toBe(false);
+  });
+
   test.each([
     { error: 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH', message: 'AdminAPI returned deployment authority for a different tenant or app scope.' },
     { code: 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH', message: 'Deployment belongs to a child workspace.' },
