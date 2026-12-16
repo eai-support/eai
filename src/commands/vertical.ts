@@ -30,7 +30,7 @@ import {
   type PublicApiRequestPolicy,
 } from '../lib/tenant-context.js';
 import { findProjectRoot, loadEnvFile, patchEnvFile } from '../lib/config.js';
-import { isAppBinding, resolveAppBinding } from '../lib/app-binding.js';
+import { isAppBinding, resolveAppBinding, type AppBinding } from '../lib/app-binding.js';
 import { loadRuntimeContract } from '../lib/runtime-contract.js';
 import {
   errMsg,
@@ -1797,7 +1797,14 @@ function extractResponseErrorMessage(payload: unknown, res: Response): string {
   if (isRecord(payload)) {
     const error = isRecord(payload.error) ? payload.error : undefined;
     const detail = isRecord(payload.detail) ? payload.detail : undefined;
-    const candidates = [payload.message, error?.message, payload.detail, detail?.message];
+    const detailError = detail && isRecord(detail.error) ? detail.error : undefined;
+    const candidates = [
+      payload.message,
+      error?.message,
+      payload.detail,
+      detail?.message,
+      detailError?.message,
+    ];
     for (const candidate of candidates) {
       if (typeof candidate === 'string' && candidate.trim()) {
         return candidate.trim();
@@ -1805,6 +1812,30 @@ function extractResponseErrorMessage(payload: unknown, res: Response): string {
     }
   }
   return res.statusText ? `${res.status} ${res.statusText}` : `HTTP ${res.status}`;
+}
+
+function isNotFoundOrUnresolvedBindingError(message: string): boolean {
+  return message.includes('(HTTP 404)')
+    || message.includes('[APP_BINDING_NOT_FOUND]')
+    || message.includes('[NOT_FOUND]')
+    || message.includes('did not match the exact selected runtime');
+}
+
+async function resolveAppBindingFallback(
+  client: PlatformAPIClient,
+  appKey: string,
+  runtimeTenantId: string,
+): Promise<AppBinding | undefined> {
+  try {
+    const binding = await resolveAppBinding(client, appKey, runtimeTenantId);
+    return binding.enrollmentOwnerTenantId !== runtimeTenantId ? binding : undefined;
+  } catch (err) {
+    const message = errMsg(err);
+    if (isNotFoundOrUnresolvedBindingError(message)) {
+      return undefined;
+    }
+    throw err;
+  }
 }
 
 function formatDeploymentStatusFailure(payload: unknown, res: Response): string {
@@ -1829,7 +1860,13 @@ verticalCommand
   .option('--json', 'Output raw JSON (deprecated, use --format json)', false)
   .action(async (key: string, options: AppDeploySourceUnknownStatusOptions) => {
     if (options.json) options.format = 'json';
-    const invalidInput: AppCommandFailure = { format: normalizeFormat(options), code: ErrorCode.E305 };
+    const format = normalizeFormat(options);
+    const invalidInput: AppCommandFailure = { format, code: ErrorCode.E305 };
+    const appKey = key.trim();
+
+    if (!appKey) {
+      fail('App key is required.', invalidInput);
+    }
     if (options.targetTenantId !== undefined) {
       try {
         requireManagedScopeIdentifier(options.targetTenantId, '--target-tenant-id');
@@ -1842,28 +1879,72 @@ verticalCommand
       interactive: !options.tenantId,
       managed: true,
     });
-    const companyTenantId = await resolveAppManagementCompanyTenantId(ctx, options.tenantId);
-    const targetTenantId = options.targetTenantId
-      ?? (options.tenantId === undefined && ctx.tenantId !== companyTenantId ? ctx.tenantId : undefined);
-    const client = createAppManagementClient(ctx, companyTenantId);
-    const format = normalizeFormat(options);
-    const appKey = key.trim();
-
-    if (!appKey) {
-      fail('App key is required.', invalidInput);
-    }
+    let companyTenantId = await resolveAppManagementCompanyTenantId(ctx, options.tenantId);
+    let targetTenantId = options.targetTenantId;
+    let client = createAppManagementClient(ctx, companyTenantId);
 
     if (!options.skipValidate) {
-      await validateVerticalEnrollment(appKey, client);
+      const enrollmentRes = await client.listResources(VERTICAL_ENROLLMENT_TYPE, {
+        limit: 1,
+        where: { verticalKey: appKey },
+      });
+      if (!enrollmentRes.ok) {
+        fail(`Could not validate ${appKey}: ${enrollmentRes.status} ${enrollmentRes.statusText}`, { format });
+      }
+      const enrollmentPayload = await readResponsePayload(enrollmentRes);
+      if (extractDocs(enrollmentPayload).length > 0) {
+        if (targetTenantId === undefined && options.tenantId === undefined && ctx.tenantId !== companyTenantId) {
+          targetTenantId = ctx.tenantId;
+        }
+      } else {
+        let binding: AppBinding | undefined;
+        if (options.tenantId === undefined) {
+          try {
+            binding = await resolveAppBindingFallback(client, appKey, ctx.tenantId);
+          } catch (err) {
+            fail(errMsg(err), { format });
+          }
+        }
+        if (!binding) {
+          fail(
+            `No app found for ${appKey}. Create it with \`eai app create\` first, or pass --skip-validate if the app is still being prepared.`,
+            { format },
+          );
+        }
+        companyTenantId = binding.enrollmentOwnerTenantId;
+        targetTenantId = options.targetTenantId ?? binding.runtimeTenantId;
+        client = createAppManagementClient(ctx, companyTenantId);
+      }
     }
 
     const spinner = makeSpinner(format, `Reading source-unknown deployment handoff status for ${appKey}...`);
-    const res = await client.getLatestSourceUnknownDeployment(
+    let res = await client.getLatestSourceUnknownDeployment(
       companyTenantId,
       appKey,
       targetTenantId,
     );
-    const payload = await readResponsePayload(res);
+    let payload = await readResponsePayload(res);
+
+    if (options.skipValidate && options.tenantId === undefined && res.status === 404) {
+      let binding: AppBinding | undefined;
+      try {
+        binding = await resolveAppBindingFallback(client, appKey, ctx.tenantId);
+      } catch (err) {
+        spinner?.fail('Failed to read source-unknown deployment handoff status');
+        fail(errMsg(err), { format });
+      }
+      if (binding) {
+        companyTenantId = binding.enrollmentOwnerTenantId;
+        targetTenantId = options.targetTenantId ?? binding.runtimeTenantId;
+        client = createAppManagementClient(ctx, companyTenantId);
+        res = await client.getLatestSourceUnknownDeployment(
+          companyTenantId,
+          appKey,
+          targetTenantId,
+        );
+        payload = await readResponsePayload(res);
+      }
+    }
 
     if (!res.ok) {
       spinner?.fail('Failed to read source-unknown deployment handoff status');

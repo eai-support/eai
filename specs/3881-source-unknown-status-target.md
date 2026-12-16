@@ -14,11 +14,12 @@ An app enrolled at a company workspace A that deploys into a child runtime works
   `?targetTenantId=<encoded id>` to `.../source-unknown/deployments/latest`.
 - AC-2. Omitting the option keeps the exact existing request (no query string).
 - AC-3. An empty or unsafe value fails with `E305` before any network call, like `eai app delete`.
-- AC-4. When neither `--target-tenant-id` nor `--tenant-id` is given and the active workspace
-  (`ctx.tenantId`) differs from the resolved company workspace, `deploy-source-unknown-status`
-  auto-detects `ctx.tenantId` as `targetTenantId` (`?targetTenantId=<encoded id>`) and surfaces
-  it in text (`Target Workspace:`) and JSON (`targetTenantId`) output. Same-workspace active
-  tenants and explicit `--tenant-id` without `--target-tenant-id` omit the query string.
+- AC-4. When neither `--target-tenant-id` nor `--tenant-id` is given from a child runtime
+  workspace, `deploy-source-unknown-status` resolves the owning company workspace and runtime
+  target via the authorized app-binding route (`GET .../apps/<key>/binding`, on empty enrollment
+  lookup or on initial 404 under `--skip-validate`), sends `?targetTenantId=<encoded runtime>`,
+  and surfaces it in text (`Target Workspace:`) and JSON (`targetTenantId`) output. Same-workspace
+  active tenants and explicit `--tenant-id` without `--target-tenant-id` omit the query string.
 - AC-5. On an `ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH` error response, `deploy-source-unknown-status`
   fails via `fail(..., { format })` with an actionable hint to run from the child workspace or
   pass `--target-tenant-id <child-workspace-id>`.
