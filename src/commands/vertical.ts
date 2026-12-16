@@ -1767,6 +1767,58 @@ verticalCommand
     }
   });
 
+const DEPLOYMENT_SCOPE_MISMATCH_CODE = 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH';
+const DEPLOYMENT_SCOPE_MISMATCH_HINT =
+  'Run from the child workspace or pass --target-tenant-id <child-workspace-id>.';
+
+function isDeploymentScopeMismatchError(payload: unknown): boolean {
+  if (!isRecord(payload)) return false;
+  const error = isRecord(payload.error) ? payload.error : undefined;
+  const detail = isRecord(payload.detail) ? payload.detail : undefined;
+  const detailError = detail && isRecord(detail.error) ? detail.error : undefined;
+  const exactCodes = [
+    payload.code,
+    payload.error,
+    error?.code,
+    detail?.code,
+    detail?.error,
+    detailError?.code,
+  ];
+  if (exactCodes.includes(DEPLOYMENT_SCOPE_MISMATCH_CODE)) {
+    return true;
+  }
+  const textFields = [payload.message, payload.detail, detail?.message, error?.message];
+  return textFields.some(
+    value => typeof value === 'string' && value.includes(DEPLOYMENT_SCOPE_MISMATCH_CODE),
+  );
+}
+
+function extractResponseErrorMessage(payload: unknown, res: Response): string {
+  if (isRecord(payload)) {
+    const error = isRecord(payload.error) ? payload.error : undefined;
+    const detail = isRecord(payload.detail) ? payload.detail : undefined;
+    const candidates = [payload.message, error?.message, payload.detail, detail?.message];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return res.statusText ? `${res.status} ${res.statusText}` : `HTTP ${res.status}`;
+}
+
+function formatDeploymentStatusFailure(payload: unknown, res: Response): string {
+  const baseMessage = extractResponseErrorMessage(payload, res);
+  if (!isDeploymentScopeMismatchError(payload)) {
+    return baseMessage;
+  }
+  if (baseMessage.includes(DEPLOYMENT_SCOPE_MISMATCH_CODE)) {
+    const separator = baseMessage.endsWith('.') ? '' : '.';
+    return `${baseMessage}${separator} ${DEPLOYMENT_SCOPE_MISMATCH_HINT}`;
+  }
+  return `${baseMessage} [${DEPLOYMENT_SCOPE_MISMATCH_CODE}]: ${DEPLOYMENT_SCOPE_MISMATCH_HINT}`;
+}
+
 verticalCommand
   .command('deploy-source-unknown-status <key>')
   .description('Read the latest source-unknown deployment handoff status')
@@ -1791,12 +1843,14 @@ verticalCommand
       managed: true,
     });
     const companyTenantId = await resolveAppManagementCompanyTenantId(ctx, options.tenantId);
+    const targetTenantId = options.targetTenantId
+      ?? (options.tenantId === undefined && ctx.tenantId !== companyTenantId ? ctx.tenantId : undefined);
     const client = createAppManagementClient(ctx, companyTenantId);
     const format = normalizeFormat(options);
     const appKey = key.trim();
 
     if (!appKey) {
-      fail('App key is required.');
+      fail('App key is required.', invalidInput);
     }
 
     if (!options.skipValidate) {
@@ -1807,18 +1861,19 @@ verticalCommand
     const res = await client.getLatestSourceUnknownDeployment(
       companyTenantId,
       appKey,
-      options.targetTenantId,
+      targetTenantId,
     );
     const payload = await readResponsePayload(res);
 
     if (!res.ok) {
       spinner?.fail('Failed to read source-unknown deployment handoff status');
-      fail(isRecord(payload) && typeof payload.message === 'string' ? payload.message : `${res.status} ${res.statusText}`);
+      fail(formatDeploymentStatusFailure(payload, res), { format });
     }
 
     if (format === 'json') {
       out.json({
         tenantId: companyTenantId,
+        ...(targetTenantId ? { targetTenantId } : {}),
         appKey,
         sourceMode: 'source-unknown',
         response: payload,
@@ -1827,6 +1882,9 @@ verticalCommand
     }
 
     spinner?.succeed(`Read deployment handoff status for ${chalk.cyan(appKey)}`);
+    if (targetTenantId) {
+      out.info(`Target Workspace: ${chalk.cyan(targetTenantId)}`);
+    }
     if (isRecord(payload)) {
       const status = typeof payload.status === 'string' ? payload.status : 'unknown';
       const requestId = typeof payload.deploymentRequestId === 'string' ? payload.deploymentRequestId : '<none>';

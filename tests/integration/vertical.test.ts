@@ -6,6 +6,7 @@ import { PlatformAPIClient } from '../../src/lib/api.js';
 import type { TestContext } from '../helpers/setup-dsl.js';
 import { cleanupTestTokens, workingDirectoryIs } from '../helpers/setup-dsl.js';
 import { clearTokens, storeTokens } from '../../src/lib/auth.js';
+import * as tenantContext from '../../src/lib/tenant-context.js';
 import {
   DEFAULT_PROD_AUTH_CLIENT_ID,
   DEFAULT_PROD_AUTH_TENANT_ID,
@@ -2642,6 +2643,180 @@ describe('eai app', () => {
       code: 'E305', message: 'Invalid input: --target-tenant-id must be a non-empty exact workspace identifier.', exitCode: 1,
     }) });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('3881-source-unknown-status-target:AC-3 rejects invalid --target-tenant-id in text mode with E305 before network', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('fixture-process-exit'); });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--tenant-id', COMPANY_TENANT_ID,
+      '--target-tenant-id', '../bad', '--skip-validate', '--format', 'text',
+    ], { from: 'user' })).rejects.toThrow('fixture-process-exit');
+
+    const stderr = errors.mock.calls.flat().join('\n');
+    expect(stderr).toContain('E305');
+    expect(stderr).toContain('--target-tenant-id must be a non-empty exact workspace identifier.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('3881-source-unknown-status-target:AC-4 auto-detects active child workspace as targetTenantId and prints it in text and json modes', async () => {
+    await storeTokens({
+      accessToken: '<fixture-access-token>',
+      refreshToken: '<fixture-refresh-token>',
+      expiresAt: Date.now() + 3600000,
+      tenantId: DEFAULT_PROD_AUTH_TENANT_ID,
+      tenantName: DEFAULT_PROD_AUTH_TENANT_NAME,
+      clientId: DEFAULT_PROD_AUTH_CLIENT_ID,
+      oid: 'test-user-oid',
+      upn: 'builder@example.com',
+      activeTenantId: 'runtime-child-1',
+      activeTenantName: 'Child Workspace',
+      activeTenantSlug: 'child-workspace',
+      publicApiUrl: API_BASE,
+      membershipsCachedAt: Date.now(),
+    });
+    vi.spyOn(tenantContext, 'resolveMainCompanyTenantId').mockResolvedValue(COMPANY_TENANT_ID);
+
+    const targetUrl = `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/source-unknown/deployments/latest?targetTenantId=runtime-child-1`;
+    const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = requestUrl(input);
+      const method = requestMethod(init);
+      if (url === targetUrl && method === 'GET') {
+        return jsonResponse({ status: 'active', deploymentRequestId: 'source-unknown-deploy-1', requiresTenantInfra: true });
+      }
+      return jsonResponse({ message: `Unhandled request: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--skip-validate', '--format', 'json',
+    ], { from: 'user' });
+
+    expect(fetchMock).toHaveBeenCalledWith(targetUrl, expect.objectContaining({ method: 'GET' }));
+    expect(JSON.parse(stdoutSpy.mock.calls.flat().join(''))).toMatchObject({
+      tenantId: COMPANY_TENANT_ID,
+      targetTenantId: 'runtime-child-1',
+      appKey: 'planning-portal',
+      sourceMode: 'source-unknown',
+      response: { status: 'active', deploymentRequestId: 'source-unknown-deploy-1' },
+    });
+
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--skip-validate', '--format', 'text',
+    ], { from: 'user' });
+
+    const textOutput = vi.mocked(console.log).mock.calls.flat().join('\n');
+    expect(textOutput).toContain('Target Workspace:');
+    expect(textOutput).toContain('runtime-child-1');
+  });
+
+  test('3881-source-unknown-status-target:AC-4 keeps explicit --target-tenant-id override and omits query string when --tenant-id is set or workspace matches company', async () => {
+    await storeTokens({
+      accessToken: '<fixture-access-token>',
+      refreshToken: '<fixture-refresh-token>',
+      expiresAt: Date.now() + 3600000,
+      tenantId: DEFAULT_PROD_AUTH_TENANT_ID,
+      tenantName: DEFAULT_PROD_AUTH_TENANT_NAME,
+      clientId: DEFAULT_PROD_AUTH_CLIENT_ID,
+      oid: 'test-user-oid',
+      upn: 'builder@example.com',
+      activeTenantId: 'runtime-child-1',
+      activeTenantName: 'Child Workspace',
+      activeTenantSlug: 'child-workspace',
+      publicApiUrl: API_BASE,
+      membershipsCachedAt: Date.now(),
+    });
+    vi.spyOn(tenantContext, 'resolveMainCompanyTenantId').mockResolvedValue(COMPANY_TENANT_ID);
+
+    const overrideUrl = `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/source-unknown/deployments/latest?targetTenantId=explicit-child-2`;
+    const baseUrl = `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/source-unknown/deployments/latest`;
+    const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = requestUrl(input);
+      const method = requestMethod(init);
+      if (url === `${API_BASE}/v4/identity/tenants` && method === 'GET') {
+        return jsonResponse({
+          tenants: [{ id: COMPANY_TENANT_ID, displayName: 'Builder Workspace', slug: 'builder-workspace', isActive: true, roles: ['tenant-admin'] }],
+        });
+      }
+      if ((url === overrideUrl || url === baseUrl) && method === 'GET') {
+        return jsonResponse({ status: 'active', deploymentRequestId: 'source-unknown-deploy-1' });
+      }
+      return jsonResponse({ message: `Unhandled request: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--target-tenant-id', 'explicit-child-2', '--skip-validate', '--format', 'json',
+    ], { from: 'user' });
+    expect(fetchMock).toHaveBeenCalledWith(overrideUrl, expect.objectContaining({ method: 'GET' }));
+
+    fetchMock.mockClear();
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--tenant-id', COMPANY_TENANT_ID, '--skip-validate', '--format', 'json',
+    ], { from: 'user' });
+    expect(fetchMock).toHaveBeenCalledWith(baseUrl, expect.objectContaining({ method: 'GET' }));
+    const explicitTenantJson = JSON.parse(stdoutSpy.mock.calls.flat().join('')) as Record<string, unknown>;
+    expect(Object.hasOwn(explicitTenantJson, 'targetTenantId')).toBe(false);
+
+    await seedLoggedInTenant();
+    fetchMock.mockClear();
+    stdoutSpy.mockClear();
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--skip-validate', '--format', 'json',
+    ], { from: 'user' });
+    expect(fetchMock).toHaveBeenCalledWith(baseUrl, expect.objectContaining({ method: 'GET' }));
+    const sameTenantJson = JSON.parse(stdoutSpy.mock.calls.flat().join('')) as Record<string, unknown>;
+    expect(Object.hasOwn(sameTenantJson, 'targetTenantId')).toBe(false);
+  });
+
+  test.each([
+    { code: 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH', message: 'Deployment belongs to a child workspace.' },
+    { error: { code: 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH', message: 'Scope mismatch.' } },
+    { detail: 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH: deployment is scoped to a child workspace' },
+    { message: 'Upstream returned ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH' },
+  ])('3881-source-unknown-status-target:AC-5 includes actionable hint on ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH payload %j', async (errorBody) => {
+    await seedLoggedInTenant();
+    vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('fixture-process-exit'); });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = requestUrl(input);
+      const method = requestMethod(init);
+      if (url === `${API_BASE}/v4/identity/tenants` && method === 'GET') {
+        return jsonResponse({
+          tenants: [{ id: COMPANY_TENANT_ID, displayName: 'Builder Workspace', slug: 'builder-workspace', isActive: true, roles: ['tenant-admin'] }],
+        });
+      }
+      if (url === `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/source-unknown/deployments/latest` && method === 'GET') {
+        return jsonResponse(errorBody, 502);
+      }
+      return jsonResponse({ message: `Unhandled request: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--tenant-id', COMPANY_TENANT_ID, '--skip-validate', '--format', 'json',
+    ], { from: 'user' })).rejects.toThrow('fixture-process-exit');
+
+    const jsonError = JSON.parse(String(errors.mock.calls[0]?.[0])) as { error: { code: string; message: string; exitCode: number } };
+    expect(jsonError.error.code).toBe('E203');
+    expect(jsonError.error.exitCode).toBe(1);
+    expect(jsonError.error.message).toContain('child workspace');
+    expect(jsonError.error.message).toContain('--target-tenant-id <child-workspace-id>');
+
+    errors.mockClear();
+    await expect(appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--tenant-id', COMPANY_TENANT_ID, '--skip-validate', '--format', 'text',
+    ], { from: 'user' })).rejects.toThrow('fixture-process-exit');
+
+    const textError = errors.mock.calls.flat().join('\n');
+    expect(textError).toContain('E203');
+    expect(textError).toContain('child workspace');
+    expect(textError).toContain('--target-tenant-id <child-workspace-id>');
   });
 
   test('BC002 rejects incomplete schema provenance before registration', () => {
