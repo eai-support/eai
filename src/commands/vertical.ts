@@ -203,6 +203,7 @@ export interface AppDeploySourceUnknownOptions {
 
 export interface AppDeploySourceUnknownStatusOptions {
   tenantId?: string;
+  targetTenantId?: string;
   skipValidate?: boolean;
   format?: string;
   json?: boolean;
@@ -1770,10 +1771,20 @@ verticalCommand
   .command('deploy-source-unknown-status <key>')
   .description('Read the latest source-unknown deployment handoff status')
   .option('--tenant-id <id>', 'Run against a specific company workspace')
+  .option('--target-tenant-id <id>', 'Runtime child workspace for an app owned by the company workspace')
   .option('--skip-validate', 'Skip app lookup', false)
   .option('--format <format>', 'Output format (text|json)', 'text')
   .option('--json', 'Output raw JSON (deprecated, use --format json)', false)
   .action(async (key: string, options: AppDeploySourceUnknownStatusOptions) => {
+    if (options.json) options.format = 'json';
+    const invalidInput: AppCommandFailure = { format: normalizeFormat(options), code: ErrorCode.E305 };
+    if (options.targetTenantId !== undefined) {
+      try {
+        requireManagedScopeIdentifier(options.targetTenantId, '--target-tenant-id');
+      } catch {
+        fail('--target-tenant-id must be a non-empty exact workspace identifier.', invalidInput);
+      }
+    }
     const ctx = await resolveAppManagementContext({
       tenantId: options.tenantId,
       interactive: !options.tenantId,
@@ -1793,7 +1804,11 @@ verticalCommand
     }
 
     const spinner = makeSpinner(format, `Reading source-unknown deployment handoff status for ${appKey}...`);
-    const res = await client.getLatestSourceUnknownDeployment(companyTenantId, appKey);
+    const res = await client.getLatestSourceUnknownDeployment(
+      companyTenantId,
+      appKey,
+      options.targetTenantId,
+    );
     const payload = await readResponsePayload(res);
 
     if (!res.ok) {

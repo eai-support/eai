@@ -2534,9 +2534,16 @@ export class PlatformAPIClient {
     );
   }
 
-  async getLatestSourceUnknownDeployment(tenantId: string, appKey: string): Promise<Response> {
+  async getLatestSourceUnknownDeployment(
+    tenantId: string,
+    appKey: string,
+    targetTenantId?: string,
+  ): Promise<Response> {
+    const query = targetTenantId
+      ? `?targetTenantId=${encodeURIComponent(targetTenantId)}`
+      : '';
     return this.managedPublicRequest(
-      `${PUBLIC_PLATFORM_PATH}/tenants/${encodeURIComponent(tenantId)}/apps/${encodeURIComponent(appKey)}/source-unknown/deployments/latest`,
+      `${PUBLIC_PLATFORM_PATH}/tenants/${encodeURIComponent(tenantId)}/apps/${encodeURIComponent(appKey)}/source-unknown/deployments/latest${query}`,
       'GET',
     );
   }

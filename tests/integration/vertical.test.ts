@@ -2588,6 +2588,62 @@ describe('eai app', () => {
     );
   });
 
+  test('3881-source-unknown-status-target:AC-1 HP010 passes --target-tenant-id to the source-unknown deployment status read', async () => {
+    await seedLoggedInTenant();
+    const targetUrl = `${API_BASE}/v4/platform/tenants/${COMPANY_TENANT_ID}/apps/planning-portal/source-unknown/deployments/latest?targetTenantId=runtime-child-1`;
+    const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = requestUrl(input);
+      const method = requestMethod(init);
+      if (url === `${API_BASE}/v4/identity/tenants` && method === 'GET') {
+        return jsonResponse({
+          tenants: [{
+            id: COMPANY_TENANT_ID,
+            displayName: 'Builder Workspace',
+            slug: 'builder-workspace',
+            isActive: true,
+            roles: ['tenant-admin'],
+          }],
+        });
+      }
+      if (url === targetUrl && method === 'GET') {
+        return jsonResponse({ status: 'active', deploymentRequestId: 'source-unknown-deploy-1' });
+      }
+      return jsonResponse({ message: `Unhandled request: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await appCommand.parseAsync([
+      'deploy-source-unknown-status',
+      'planning-portal',
+      '--tenant-id',
+      COMPANY_TENANT_ID,
+      '--target-tenant-id',
+      'runtime-child-1',
+      '--skip-validate',
+      '--format',
+      'json',
+    ], { from: 'user' });
+
+    expect(fetchMock).toHaveBeenCalledWith(targetUrl, expect.objectContaining({ method: 'GET' }));
+  });
+
+  test.each(['', '   ', '..', 'a?b=1', 'a/b', 'a#b', 'x'.repeat(129)])('3881-source-unknown-status-target:AC-3 HP011 rejects invalid --target-tenant-id %j for deploy-source-unknown-status', async (value) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('fixture-process-exit'); });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(appCommand.parseAsync([
+      'deploy-source-unknown-status', 'planning-portal', '--tenant-id', COMPANY_TENANT_ID,
+      '--target-tenant-id', value, '--skip-validate', '--format', 'json',
+    ], { from: 'user' })).rejects.toThrow('fixture-process-exit');
+
+    expect(JSON.parse(String(errors.mock.calls[0]?.[0]))).toEqual({ error: expect.objectContaining({
+      code: 'E305', message: 'Invalid input: --target-tenant-id must be a non-empty exact workspace identifier.', exitCode: 1,
+    }) });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test('BC002 rejects incomplete schema provenance before registration', () => {
     expect(() =>
       buildSourceUnknownRegistrationData({

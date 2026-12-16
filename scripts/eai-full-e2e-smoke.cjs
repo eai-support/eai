@@ -362,6 +362,7 @@ const SMOKE_CALLS = {
   ],
   'eai app deploy-source-unknown-status': [
     'eai app deploy-source-unknown-status <app-key> --tenant-id <workspace-id> --format json',
+    'eai app deploy-source-unknown-status <app-key> --tenant-id <workspace-id> --target-tenant-id <runtime-workspace-id> --format json',
   ],
   'eai app select': [
     'eai app select <app-key> --tenant-id <workspace-id> --skip-validate --format json',
