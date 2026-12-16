@@ -30,7 +30,7 @@ import {
   type PublicApiRequestPolicy,
 } from '../lib/tenant-context.js';
 import { findProjectRoot, loadEnvFile, patchEnvFile } from '../lib/config.js';
-import { isAppBinding, resolveAppBinding } from '../lib/app-binding.js';
+import { isAppBinding, resolveAppBinding, type AppBinding } from '../lib/app-binding.js';
 import { loadRuntimeContract } from '../lib/runtime-contract.js';
 import {
   errMsg,
@@ -203,6 +203,7 @@ export interface AppDeploySourceUnknownOptions {
 
 export interface AppDeploySourceUnknownStatusOptions {
   tenantId?: string;
+  targetTenantId?: string;
   skipValidate?: boolean;
   format?: string;
   json?: boolean;
@@ -1766,44 +1767,197 @@ verticalCommand
     }
   });
 
+const DEPLOYMENT_SCOPE_MISMATCH_CODE = 'ADMINAPI_DEPLOYMENT_SCOPE_MISMATCH';
+const DEPLOYMENT_SCOPE_MISMATCH_HINT =
+  'Run from the child workspace or pass --target-tenant-id <child-workspace-id>.';
+
+function isDeploymentScopeMismatchError(payload: unknown): boolean {
+  if (!isRecord(payload)) return false;
+  const error = isRecord(payload.error) ? payload.error : undefined;
+  const detail = isRecord(payload.detail) ? payload.detail : undefined;
+  const detailError = detail && isRecord(detail.error) ? detail.error : undefined;
+  const exactCodes = [
+    payload.code,
+    payload.error,
+    error?.code,
+    detail?.code,
+    detail?.error,
+    detailError?.code,
+  ];
+  if (exactCodes.includes(DEPLOYMENT_SCOPE_MISMATCH_CODE)) {
+    return true;
+  }
+  const textFields = [payload.message, payload.detail, detail?.message, error?.message];
+  return textFields.some(
+    value => typeof value === 'string' && value.includes(DEPLOYMENT_SCOPE_MISMATCH_CODE),
+  );
+}
+
+function extractResponseErrorMessage(payload: unknown, res: Response): string {
+  if (isRecord(payload)) {
+    const error = isRecord(payload.error) ? payload.error : undefined;
+    const detail = isRecord(payload.detail) ? payload.detail : undefined;
+    const detailError = detail && isRecord(detail.error) ? detail.error : undefined;
+    const candidates = [
+      payload.message,
+      error?.message,
+      payload.detail,
+      detail?.message,
+      detailError?.message,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return res.statusText ? `${res.status} ${res.statusText}` : `HTTP ${res.status}`;
+}
+
+function isNotFoundOrUnresolvedBindingError(message: string): boolean {
+  return message.includes('(HTTP 404)')
+    || message.includes('[APP_BINDING_NOT_FOUND]')
+    || message.includes('[NOT_FOUND]')
+    || message.includes('did not match the exact selected runtime');
+}
+
+async function resolveAppBindingFallback(
+  client: PlatformAPIClient,
+  appKey: string,
+  runtimeTenantId: string,
+): Promise<AppBinding | undefined> {
+  try {
+    return await resolveAppBinding(client, appKey, runtimeTenantId);
+  } catch (err) {
+    const message = errMsg(err);
+    if (isNotFoundOrUnresolvedBindingError(message)) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+function formatDeploymentStatusFailure(payload: unknown, res: Response): string {
+  const baseMessage = extractResponseErrorMessage(payload, res);
+  if (!isDeploymentScopeMismatchError(payload)) {
+    return baseMessage;
+  }
+  if (baseMessage.includes(DEPLOYMENT_SCOPE_MISMATCH_CODE)) {
+    const separator = baseMessage.endsWith('.') ? '' : '.';
+    return `${baseMessage}${separator} ${DEPLOYMENT_SCOPE_MISMATCH_HINT}`;
+  }
+  return `${baseMessage} [${DEPLOYMENT_SCOPE_MISMATCH_CODE}]: ${DEPLOYMENT_SCOPE_MISMATCH_HINT}`;
+}
+
 verticalCommand
   .command('deploy-source-unknown-status <key>')
   .description('Read the latest source-unknown deployment handoff status')
   .option('--tenant-id <id>', 'Run against a specific company workspace')
+  .option('--target-tenant-id <id>', 'Runtime child workspace for an app owned by the company workspace')
   .option('--skip-validate', 'Skip app lookup', false)
   .option('--format <format>', 'Output format (text|json)', 'text')
   .option('--json', 'Output raw JSON (deprecated, use --format json)', false)
   .action(async (key: string, options: AppDeploySourceUnknownStatusOptions) => {
+    if (options.json) options.format = 'json';
+    const format = normalizeFormat(options);
+    const invalidInput: AppCommandFailure = { format, code: ErrorCode.E305 };
+    const appKey = key.trim();
+
+    if (!appKey) {
+      fail('App key is required.', invalidInput);
+    }
+    if (options.targetTenantId !== undefined) {
+      try {
+        requireManagedScopeIdentifier(options.targetTenantId, '--target-tenant-id');
+      } catch {
+        fail('--target-tenant-id must be a non-empty exact workspace identifier.', invalidInput);
+      }
+    }
     const ctx = await resolveAppManagementContext({
       tenantId: options.tenantId,
       interactive: !options.tenantId,
       managed: true,
     });
-    const companyTenantId = await resolveAppManagementCompanyTenantId(ctx, options.tenantId);
-    const client = createAppManagementClient(ctx, companyTenantId);
-    const format = normalizeFormat(options);
-    const appKey = key.trim();
-
-    if (!appKey) {
-      fail('App key is required.');
-    }
+    let companyTenantId = await resolveAppManagementCompanyTenantId(ctx, options.tenantId);
+    let targetTenantId = options.targetTenantId;
+    let client = createAppManagementClient(ctx, companyTenantId);
 
     if (!options.skipValidate) {
-      await validateVerticalEnrollment(appKey, client);
+      const enrollmentRes = await client.listResources(VERTICAL_ENROLLMENT_TYPE, {
+        limit: 1,
+        where: { verticalKey: appKey },
+      });
+      if (!enrollmentRes.ok) {
+        fail(`Could not validate ${appKey}: ${enrollmentRes.status} ${enrollmentRes.statusText}`, { format });
+      }
+      const enrollmentPayload = await readResponsePayload(enrollmentRes);
+      if (extractDocs(enrollmentPayload).length > 0) {
+        if (targetTenantId === undefined && options.tenantId === undefined && ctx.tenantId !== companyTenantId) {
+          targetTenantId = ctx.tenantId;
+        }
+      } else {
+        let binding: AppBinding | undefined;
+        if (options.tenantId === undefined) {
+          try {
+            binding = await resolveAppBindingFallback(client, appKey, ctx.tenantId);
+          } catch (err) {
+            fail(errMsg(err), { format });
+          }
+        }
+        if (!binding) {
+          fail(
+            `No app found for ${appKey}. Create it with \`eai app create\` first, or pass --skip-validate if the app is still being prepared.`,
+            { format },
+          );
+        }
+        companyTenantId = binding.enrollmentOwnerTenantId;
+        targetTenantId = options.targetTenantId
+          ?? (binding.enrollmentOwnerTenantId !== binding.runtimeTenantId ? binding.runtimeTenantId : undefined);
+        if (companyTenantId !== ctx.tenantId) {
+          client = createAppManagementClient(ctx, companyTenantId);
+        }
+      }
     }
 
     const spinner = makeSpinner(format, `Reading source-unknown deployment handoff status for ${appKey}...`);
-    const res = await client.getLatestSourceUnknownDeployment(companyTenantId, appKey);
-    const payload = await readResponsePayload(res);
+    let res = await client.getLatestSourceUnknownDeployment(
+      companyTenantId,
+      appKey,
+      targetTenantId,
+    );
+    let payload = await readResponsePayload(res);
+
+    if (options.skipValidate && options.tenantId === undefined && res.status === 404) {
+      let binding: AppBinding | undefined;
+      try {
+        binding = await resolveAppBindingFallback(client, appKey, ctx.tenantId);
+      } catch (err) {
+        spinner?.fail('Failed to read source-unknown deployment handoff status');
+        fail(errMsg(err), { format });
+      }
+      if (binding && binding.enrollmentOwnerTenantId !== companyTenantId) {
+        companyTenantId = binding.enrollmentOwnerTenantId;
+        targetTenantId = options.targetTenantId
+          ?? (binding.enrollmentOwnerTenantId !== binding.runtimeTenantId ? binding.runtimeTenantId : undefined);
+        client = createAppManagementClient(ctx, companyTenantId);
+        res = await client.getLatestSourceUnknownDeployment(
+          companyTenantId,
+          appKey,
+          targetTenantId,
+        );
+        payload = await readResponsePayload(res);
+      }
+    }
 
     if (!res.ok) {
       spinner?.fail('Failed to read source-unknown deployment handoff status');
-      fail(isRecord(payload) && typeof payload.message === 'string' ? payload.message : `${res.status} ${res.statusText}`);
+      fail(formatDeploymentStatusFailure(payload, res), { format });
     }
 
     if (format === 'json') {
       out.json({
         tenantId: companyTenantId,
+        ...(targetTenantId ? { targetTenantId } : {}),
         appKey,
         sourceMode: 'source-unknown',
         response: payload,
@@ -1812,6 +1966,9 @@ verticalCommand
     }
 
     spinner?.succeed(`Read deployment handoff status for ${chalk.cyan(appKey)}`);
+    if (targetTenantId) {
+      out.info(`Target Workspace: ${chalk.cyan(targetTenantId)}`);
+    }
     if (isRecord(payload)) {
       const status = typeof payload.status === 'string' ? payload.status : 'unknown';
       const requestId = typeof payload.deploymentRequestId === 'string' ? payload.deploymentRequestId : '<none>';

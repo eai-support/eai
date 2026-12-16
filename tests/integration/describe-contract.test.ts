@@ -171,6 +171,7 @@ const SOURCE_UNKNOWN_APP_FLAGS: Readonly<Record<string, readonly string[]>> = {
   ],
   "deploy-source-unknown-status": [
     "--tenant-id",
+    "--target-tenant-id",
     "--skip-validate",
     "--format",
     "--json",

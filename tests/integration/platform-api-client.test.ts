@@ -2340,6 +2340,20 @@ describe('PlatformAPIClient', () => {
     expect(init?.body).toBeUndefined()
   })
 
+  test('3881-source-unknown-status-target:AC-1 reads latest source-unknown deployment status for an explicit runtime target tenant', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{}', { status: 200 }))
+
+    const client = new PlatformAPIClient('https://test-api.au.myenterprise.ai/public', 'tenant-parent')
+    await client.getLatestSourceUnknownDeployment('tenant-parent', 'rates-review', 'runtime/child 1')
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('https://test-api.au.myenterprise.ai/public/v4/platform/tenants/tenant-parent/apps/rates-review/source-unknown/deployments/latest?targetTenantId=runtime%2Fchild%201')
+    expect(init?.method).toBe('GET')
+  })
+
   test('reads one exact source-unknown operation with the authorized target tenant', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
