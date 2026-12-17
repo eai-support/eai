@@ -88,4 +88,4 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.23** (2026-12-15): Keep Object Type reads stable when tenant details change (#3850).
+The current CLI release is **v3.20.24** (2026-12-17): Fix deployment status workspace targeting and clarify workflow docs (#3881).
