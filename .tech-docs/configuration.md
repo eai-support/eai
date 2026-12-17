@@ -1,7 +1,7 @@
 ---
 generated: true
-generated_at: "2026-12-15T03:18:17.505Z"
-source_commit: "3d504b4ffe9eb928d392659731dab575d8c8c3b5"
+generated_at: "2026-12-17T00:28:58.453Z"
+source_commit: "bc33fdbc7bfd7fe133d939a78947073d70d028d7"
 ---
 # EAI CLI - Configuration
 

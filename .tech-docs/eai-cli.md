@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.23 |
-| Released | 2026-12-15 |
-| Last Material Change | Keep Object Type reads stable when tenant details change (#3850) |
-| Source Commit | `3d504b4ffe9eb928d392659731dab575d8c8c3b5` |
+| Version | 3.20.24 |
+| Released | 2026-12-17 |
+| Last Material Change | Fix deployment status workspace targeting and clarify workflow docs (#3881) |
+| Source Commit | `bc33fdbc7bfd7fe133d939a78947073d70d028d7` |
 
 
 ## Install
