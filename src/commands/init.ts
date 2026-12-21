@@ -632,6 +632,9 @@ Use --no-gofer only when you need a bare app scaffold.
       const capabilities = tenantId
         ? await evaluateInitCapabilities(publicApiUrl, tenantId)
         : defaultInitCapabilities();
+      if (capabilities["ai-chat"].outcome !== "allow") {
+        warnAiChatSetupSkipped(capabilities["ai-chat"].reasonMessage);
+      }
       initOptions = {
         name: nameArg,
         appKey: binding.appKey,
@@ -2954,6 +2957,13 @@ async function evaluateCapabilityForInit(
   }
 }
 
+// The template's useChat hook works without this capability; only the AI chat setup is skipped.
+function warnAiChatSetupSkipped(reasonMessage: string): void {
+  out.warn(
+    `AI chat setup skipped: ${reasonMessage} Your app can still call AI chat through the template useChat hook; it spends workspace AI credits.`,
+  );
+}
+
 async function evaluateInitCapabilities(
   publicApiUrl: string,
   tenantId: string,
@@ -3022,10 +3032,7 @@ async function promptFeatureOptions(
     ]);
     includeChat = Boolean(answer.includeChat);
   } else {
-    // The template's useChat hook works without this capability; only the setup question is skipped.
-    out.warn(
-      `AI chat setup skipped: ${capabilities["ai-chat"].reasonMessage} Your app can still call AI chat through the template useChat hook; it spends workspace AI credits.`,
-    );
+    warnAiChatSetupSkipped(capabilities["ai-chat"].reasonMessage);
   }
 
   let includeDocs = false;

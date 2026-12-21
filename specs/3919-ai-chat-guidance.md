@@ -24,14 +24,15 @@ and said chat was blocked. It is not:
 - AC-1. The bundled Gofer AI-assistant guidance (Claude, Codex, Gemini and other
   copies) states the behaviour above and that workflow status and readiness codes do
   not decide whether app chat works. It completes in this PR with the pin bump to
-  the Gofer release that carries it; the bundled tree must still match that pin.
+  the Gofer main commit that carries it; the bundled tree must still match that pin.
 - AC-2. `eai errors explain E250` and `E280` say app AI chat is not blocked, name
   `runtime_context` with `ai_config`, and say chat spends workspace AI credits. E280
   keeps `eai workflow provision --bind-ai-runtime` as its fix, only for apps that need
   a provisioned workflow runtime.
 - AC-3. Generated error-guidance docs match the catalog.
 - AC-4. When the workspace capability check skips AI chat setup, `eai init` says the
-  app can still call AI chat through `useChat` instead of "AI chat disabled".
+  app can still call AI chat through `useChat` instead of "AI chat disabled", with or
+  without `--skip-prompts`.
 
 ## Out of scope
 
