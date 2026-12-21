@@ -16,11 +16,19 @@ technical field name unchanged.
 ```bash
 eai login
 eai workspace select <workspace-slug>
-eai workflow status <workflow-key> --workspace <workspace-id>
 ```
 
-Use the workflow ID from the platform workspace configuration. Store runtime values
-in local or deployment environment configuration, not in committed source.
+Choose a workflow key and stage for your app, for example `support-chat` and
+`chat`. AI chat works on every plan, including Experiment. Either save a prompt
+for that workflow and stage in Admin Portal, or send the system prompt from your
+app as a string `runtime_context` with an `ai_config` object (`{}` uses the
+workspace default model). You do not need `eai workflow status` or
+`eai workflow readiness` for app chat: their `runtime_workflow_not_bound` and
+`paid_upgrade_required` results do not block it. Each message spends workspace AI
+credits; when none are left, chat is refused with `credits_exhausted`.
+
+Store runtime values in local or deployment environment configuration, not in
+committed source.
 
 ## 2. Stream Chat From A Client Component
 
