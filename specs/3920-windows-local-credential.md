@@ -21,9 +21,11 @@ that is not a link and has exactly one hard link, and the owner uid where the pl
 macOS and Linux keep the full owner-only check. This matches `profile.ts`, which guards the
 CLI's sign-in tokens the same way.
 
-Security trade-off: on Windows the files are protected by the folder's inherited ACL (a project
-under the user profile is private to that user, SYSTEM and Administrators). The CLI cannot see
-that ACL through Node, so the old check never protected anything there; it only refused.
+Security trade-off: on Windows the files get the project folder's inherited ACL. Under the user
+profile that is the user, SYSTEM and Administrators; a project outside the profile (for example
+under C:\ or on a data drive) may be readable by other local accounts, so it has no owner-only
+guarantee. The CLI cannot see ACLs through Node, so the old check never measured this; it only
+refused.
 
 ## Config keys added
 

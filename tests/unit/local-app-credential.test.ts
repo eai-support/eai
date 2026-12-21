@@ -5,13 +5,13 @@ import { join } from 'node:path';
 import { createLocalAppCredential } from '../../src/lib/local-app-credential.js';
 import { parse } from 'dotenv';
 
-let windowsStat = false;
+let shareableStat = false;
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   // Windows has no POSIX permission bits: Node reports every file as 0o666 (0o444 read-only) with uid 0.
   return { ...actual, lstat: async (path: string) => {
     const status = await actual.lstat(path);
-    return windowsStat ? Object.assign(status, { mode: (status.mode & ~0o777) | 0o666, uid: 0 }) : status;
+    return shareableStat ? Object.assign(status, { mode: (status.mode & ~0o777) | 0o666, uid: 0 }) : status;
   } };
 });
 
@@ -163,21 +163,25 @@ test.each(['registration', 'enrollment', 'owner', 'runtime'])('scoped pending cu
 
 test('Windows owner setup is not judged by POSIX mode bits, while POSIX still refuses a shared file', async () => fixture(async root => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  const getuid = Object.getOwnPropertyDescriptor(process, 'getuid')!;
+  const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+  const simulate = (value: string, uid?: () => number) => {
+    Object.defineProperty(process, 'platform', { ...platform, value });
+    Object.defineProperty(process, 'getuid', { configurable: true, writable: true, value: uid });
+  };
   let calls = 0;
-  windowsStat = true;
+  shareableStat = true;
   try {
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-    Object.defineProperty(process, 'getuid', { ...getuid, value: undefined });
+    simulate('win32');
     await createLocalAppCredential(options(root, async () => { calls++; return 'windows-fixture-secret'; }));
     expect(parse(await readFile(join(root, '.env.local'), 'utf8')).ENTRA_CLIENT_SECRET).toBe('windows-fixture-secret');
-    Object.defineProperty(process, 'platform', platform);
-    Object.defineProperty(process, 'getuid', getuid);
+    // Same status on POSIX with a matching owner uid: only the mode bits refuse it.
+    simulate('linux', () => 0);
     await expect(createLocalAppCredential(options(root, async () => { calls++; return 'never'; }, true))).rejects.toThrow('owner-only');
     expect(calls).toBe(1);
   } finally {
-    windowsStat = false;
+    shareableStat = false;
     Object.defineProperty(process, 'platform', platform);
-    Object.defineProperty(process, 'getuid', getuid);
+    if (getuid) Object.defineProperty(process, 'getuid', getuid);
+    else delete (process as { getuid?: unknown }).getuid;
   }
 }));
