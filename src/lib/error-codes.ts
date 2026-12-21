@@ -137,7 +137,7 @@ export const errorCatalog: Record<ErrorCode, Omit<ErrorDefinition, 'code'>> = {
   },
   [ErrorCode.E250]: {
     message: 'Workspace plan does not allow this builder operation',
-    suggestion: 'Run `eai workflow readiness --format json` and ask a workspace admin to update the plan if required. AI chat in your own app is not blocked: use the template useChat hook with a string runtime_context and an ai_config object',
+    suggestion: 'Run `eai workflow readiness --format json` and ask a workspace admin to update the plan if required. AI chat in your own app is not blocked: use the template useChat hook with a prompt saved in Admin Portal, or a string runtime_context and an ai_config object',
   },
   [ErrorCode.E260]: {
     message: 'Object Type validation failed',
@@ -161,7 +161,7 @@ export const errorCatalog: Record<ErrorCode, Omit<ErrorDefinition, 'code'>> = {
   },
   [ErrorCode.E280]: {
     message: 'Workflow runtime binding is not provisioned for this workspace',
-    suggestion: 'Run `eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>` for self-serve binding, or `eai workflow status <workflow-key> --format json` to inspect current status. AI chat in your own app does not need this binding: use the template useChat hook with a string runtime_context and an ai_config object',
+    suggestion: 'Run `eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>` for self-serve binding, or `eai workflow status <workflow-key> --format json` to inspect current status. AI chat in your own app does not need this binding: use the template useChat hook with a prompt saved in Admin Portal, or a string runtime_context and an ai_config object',
   },
 
   // Validation errors (E300-E399)

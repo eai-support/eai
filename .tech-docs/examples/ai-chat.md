@@ -19,13 +19,18 @@ eai workspace select <workspace-slug>
 ```
 
 Choose a workflow key and stage for your app, for example `support-chat` and
-`chat`. AI chat works on every plan, including Experiment. Either save a prompt
-for that workflow and stage in Admin Portal, or send the system prompt from your
-app as a string `runtime_context` with an `ai_config` object (`{}` uses the
-workspace default model). You do not need `eai workflow status` or
+`chat`. App chat needs only the signed-in user's workspace access and workspace
+AI credits. Either save a prompt for that workflow and stage in Admin Portal, or
+send the system prompt from your app as a non-empty string `runtime_context` with
+an `ai_config` object (`{}` uses the workspace default model). If your template
+types `runtime_context` as an object, widen the type to a string; never send an
+object. A prompt sent from browser code is visible to your app's users and can be
+changed by them, so save it in Admin Portal when it must stay private. A 404
+`No chatbot configuration found` means neither option applied. You do not need `eai workflow status` or
 `eai workflow readiness` for app chat: their `runtime_workflow_not_bound` and
 `paid_upgrade_required` results do not block it. Each message spends workspace AI
-credits; when none are left, chat is refused with `credits_exhausted`.
+credits; when none are left, chat can be refused with HTTP 402
+`CREDITS_EXHAUSTED`.
 
 Store runtime values in local or deployment environment configuration, not in
 committed source.

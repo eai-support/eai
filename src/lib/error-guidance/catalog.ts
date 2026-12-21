@@ -752,8 +752,8 @@ export const errorGuidanceCatalog = [
       'The workspace is reachable, but the requested builder operation is gated by the workspace plan.',
       'The CLI cannot self-upgrade a workspace plan.',
       'Read-only checks may still work while write/build actions are blocked.',
-      'This does not block AI chat in your own app. On every plan, including Experiment, the app can call chat through the template useChat hook as the signed-in user, sending a string runtime_context (the system prompt) with an ai_config object.',
-      'Each chat message spends the workspace AI credits. When none are left, chat can be refused with credits_exhausted until the workspace adds credits or changes plan.',
+      'This does not block AI chat in your own app, which needs only the signed-in user\'s workspace access and AI credits. The app calls chat through the template useChat hook as the signed-in user, with a prompt saved for that workflow and stage in Admin Portal or a string runtime_context (the system prompt) plus an ai_config object.',
+      'Each chat message spends the workspace AI credits. When none are left, chat can be refused with HTTP 402 CREDITS_EXHAUSTED until the workspace adds credits or changes plan.',
     ],
     evidenceToCheck: [
       'Workflow readiness status and reason code.',
@@ -1252,7 +1252,7 @@ export const errorGuidanceCatalog = [
     publicSafe: true,
     why: [
       'The workspace and workflow key are recognized, but an executable runtime binding is not provisioned yet.',
-      'This does not block AI chat in your own app. On every plan, including Experiment, the app can call chat through the template useChat hook as the signed-in user, sending a string runtime_context (the system prompt) with an ai_config object; each message spends the workspace AI credits.',
+      'This does not block AI chat in your own app, which needs only the signed-in user\'s workspace access and AI credits. The app calls chat through the template useChat hook as the signed-in user, with a prompt saved for that workflow and stage in Admin Portal or a string runtime_context (the system prompt) plus an ai_config object; each message spends the workspace AI credits.',
       'Self-serve runtime binding is available via eai workflow provision --bind-ai-runtime using a workspace integration key or platform-managed azure-openai.',
       'Legacy eai workflow request only checks and reports runtime binding status; it does not notify or queue a ticket for a platform operator.',
     ],
@@ -1278,7 +1278,7 @@ export const errorGuidanceCatalog = [
         command: 'eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>',
         purpose: 'Provision the workflow config and self-serve AI runtime binding for this workspace and app.',
         mutates: true,
-        when: 'Run when the app needs a provisioned workflow runtime and readiness or status reports runtime_workflow_not_bound or operator_required. App chat that sends runtime_context with ai_config does not need it.',
+        when: 'Run when the app needs a provisioned workflow runtime and readiness or status reports runtime_workflow_not_bound or operator_required. App chat that uses a saved prompt, or sends runtime_context with ai_config, does not need it.',
       },
     ],
     retry: {

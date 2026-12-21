@@ -9,21 +9,22 @@ their app. Following the CLI's guidance, the assistant ran `eai workflow status`
 `eai workflow readiness`, got `runtime_workflow_not_bound` and `paid_upgrade_required`,
 and said chat was blocked. It is not:
 
-- `eai workflow status` reports operator-managed runtime workflows only.
+- `eai workflow status` reports workflow runtime bindings (operator-bound or
+  provisioned with `eai workflow provision`).
 - Builder readiness reports `paid_upgrade_required` whenever the workspace has no
-  active paid subscription.
+  active subscription.
 - The app's own chat call (template `useChat(workflowId, stage)`, as the signed-in
-  user) works on every plan when it sends a string `runtime_context` with an
-  `ai_config` object, or when a prompt is saved for that workflow and stage in Admin
-  Portal. Each message spends workspace AI credits; with none left, chat can be
-  refused with `credits_exhausted`.
+  user) needs only workspace access and AI credits, whatever the plan. It sends a
+  string `runtime_context` with an `ai_config` object, or uses a prompt saved for
+  that workflow and stage in Admin Portal. Each message spends workspace AI
+  credits; with none left, chat can be refused with HTTP 402 `CREDITS_EXHAUSTED`.
 
 ## Acceptance criteria
 
 - AC-1. The bundled Gofer AI-assistant guidance (Claude, Codex, Gemini and other
   copies) states the behaviour above and that workflow status and readiness codes do
-  not decide whether app chat works. It lands by pinning the Gofer release that
-  carries it; the bundled tree must still match that pin.
+  not decide whether app chat works. It completes in this PR with the pin bump to
+  the Gofer release that carries it; the bundled tree must still match that pin.
 - AC-2. `eai errors explain E250` and `E280` say app AI chat is not blocked, name
   `runtime_context` with `ai_config`, and say chat spends workspace AI credits. E280
   keeps `eai workflow provision --bind-ai-runtime` as its fix, only for apps that need
