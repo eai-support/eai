@@ -1,5 +1,5 @@
 # EAI CLI — Full Documentation
-> Source documentation bundle for `@enterpriseai/cli` package source v3.20.25. This snapshot does not certify release-channel publication.
+> Source documentation bundle for `@enterpriseai/cli` package source v3.20.26. This snapshot does not certify release-channel publication.
 > Generated from the public documentation set plus current CLI help output.
 
 ## Install
@@ -1053,7 +1053,7 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.25** (2026-12-21): Fix Windows app sign-in credential setup (Issues2025 3920).
+The current CLI release is **v3.20.26** (2026-12-21): Stop AI assistants reporting app AI chat as blocked (Issues2025 3919).
 
 ---
 
@@ -1104,10 +1104,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.25 |
+| Version | 3.20.26 |
 | Released | 2026-12-21 |
-| Last Material Change | Fix Windows app sign-in credential setup (Issues2025 3920) |
-| Source Commit | `e19cd31c61cbffa5a2d7b4d71dfdd201c102f6ab` |
+| Last Material Change | Stop AI assistants reporting app AI chat as blocked (Issues2025 3919) |
+| Source Commit | `e23ac1d45e6260ba79972cf317282802b4263098` |
 
 
 ## Install
@@ -1929,11 +1929,25 @@ technical field name unchanged.
 ```bash
 eai login
 eai workspace select <workspace-slug>
-eai workflow status <workflow-key> --workspace <workspace-id>
 ```
 
-Use the workflow ID from the platform workspace configuration. Store runtime values
-in local or deployment environment configuration, not in committed source.
+Choose a workflow key and stage for your app, for example `support-chat` and
+`chat`. App chat needs only the signed-in user's workspace access and workspace
+AI credits. Either save a prompt for that workflow and stage in Admin Portal, or
+send the system prompt from your app as a non-empty string `runtime_context` with
+an `ai_config` object (`{}` uses the workspace default model). If your template
+types `runtime_context` as an object, widen the type to a string; never send an
+object. A prompt sent from browser code ships to every user of your app; saving it
+in Admin Portal keeps it out of your app's code. A 404 `No chatbot configuration found`
+means neither option applied (a prompt saved for selected apps also needs
+`vertical_key` set to the app key). You do not need `eai workflow status` or
+`eai workflow readiness` for app chat: their `runtime_workflow_not_bound` and
+`paid_upgrade_required` results do not block it. Each message spends workspace AI
+credits; when none are left, chat can be refused with HTTP 402
+`CREDITS_EXHAUSTED`.
+
+Store runtime values in local or deployment environment configuration, not in
+committed source.
 
 ## 2. Stream Chat From A Client Component
 
@@ -3118,7 +3132,7 @@ Acceptance is not completion. A job with failed stages or `completed_with_errors
 # Error Guidance
 
 This page lists the public-safe error guidance bundled with `@enterpriseai/cli`
-v3.20.25. The same catalog powers human stderr output, JSON output for AI
+v3.20.26. The same catalog powers human stderr output, JSON output for AI
 agents, and `eai errors explain`.
 
 Agents should run read-only diagnostics first, run mutating fixes only when they
@@ -3549,6 +3563,8 @@ None.
 - The workspace is reachable, but the requested builder operation is gated by the workspace plan.
 - The CLI cannot self-upgrade a workspace plan.
 - Read-only checks may still work while write/build actions are blocked.
+- This does not block AI chat in your own app, which needs only the signed-in user's workspace access and AI credits. The app calls chat through the template useChat hook as the signed-in user, with a prompt saved for that workflow and stage in Admin Portal or a string runtime_context (the system prompt) plus an ai_config object.
+- Each chat message spends the workspace AI credits. When none are left, chat can be refused with HTTP 402 CREDITS_EXHAUSTED until the workspace adds credits or changes plan.
 
 ### Diagnostics
 
@@ -3794,8 +3810,9 @@ None.
 ### Why This Might Happen
 
 - The workspace and workflow key are recognized, but an executable runtime binding is not provisioned yet.
+- This does not block AI chat in your own app, which needs only the signed-in user's workspace access and AI credits. The app calls chat through the template useChat hook as the signed-in user, with a prompt saved for that workflow and stage in Admin Portal or a string runtime_context (the system prompt) plus an ai_config object; each message spends the workspace AI credits.
 - Self-serve runtime binding is available via eai workflow provision --bind-ai-runtime using a workspace integration key or platform-managed azure-openai.
-- Legacy eai workflow request only checks and reports runtime binding status; it does not notify or queue a ticket for a platform operator.
+- Legacy eai workflow request checks the workspace capability and reports runtime binding status; it does not notify or queue a ticket for a platform operator.
 
 ### Diagnostics
 
@@ -3804,7 +3821,7 @@ None.
 
 ### Fixes
 
-- `eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>` (changes state) — Provision the workflow config and self-serve AI runtime binding for this workspace and app. Run when readiness or status reports runtime_workflow_not_bound or operator_required.
+- `eai workflow provision <workflow-key> --app <app-key> --stage <stage> --bind-ai-runtime --ai-provider azure-openai --ai-model <model>` (changes state) — Provision the workflow config and self-serve AI runtime binding for this workspace and app. Run when the app needs a provisioned workflow runtime and readiness or status reports runtime_workflow_not_bound or operator_required. App chat that uses a saved prompt, or sends runtime_context with ai_config, does not need it.
 
 ### Stop Conditions
 
