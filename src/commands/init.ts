@@ -3024,7 +3024,7 @@ async function promptFeatureOptions(
   } else {
     // The template's useChat hook works without this capability; only the setup question is skipped.
     out.warn(
-      `AI chat setup skipped (${capabilities["ai-chat"].reasonMessage}). Your app can still call AI chat through the template useChat hook; it spends workspace AI credits.`,
+      `AI chat setup skipped: ${capabilities["ai-chat"].reasonMessage} Your app can still call AI chat through the template useChat hook; it spends workspace AI credits.`,
     );
   }
 
