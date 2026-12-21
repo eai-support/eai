@@ -741,4 +741,13 @@ describe('eai errors command', () => {
     expect(parsed.guidance.fixes[0]?.command).toContain('--bind-ai-runtime --ai-provider azure-openai');
     expect(parsed.guidance.why.join(' ')).toContain('does not notify or queue a ticket for a platform operator');
   });
+
+  test.each(['E250', 'E280'])('[3919-ai-chat-guidance:AC-2] %s explains that app AI chat is not blocked and spends credits', async (code) => {
+    const result = await runCommand(ctx, `eai errors explain ${code} --format json`);
+    expect(result.exitCode).toBe(0);
+    const why = (JSON.parse(result.stdout) as { guidance: { why: string[] } }).guidance.why.join(' ');
+    expect(why).toContain('does not block AI chat in your own app');
+    expect(why).toContain('runtime_context');
+    expect(why).toContain('workspace AI credits');
+  });
 });
