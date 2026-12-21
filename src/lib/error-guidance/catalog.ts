@@ -1254,7 +1254,7 @@ export const errorGuidanceCatalog = [
       'The workspace and workflow key are recognized, but an executable runtime binding is not provisioned yet.',
       'This does not block AI chat in your own app, which needs only the signed-in user\'s workspace access and AI credits. The app calls chat through the template useChat hook as the signed-in user, with a prompt saved for that workflow and stage in Admin Portal or a string runtime_context (the system prompt) plus an ai_config object; each message spends the workspace AI credits.',
       'Self-serve runtime binding is available via eai workflow provision --bind-ai-runtime using a workspace integration key or platform-managed azure-openai.',
-      'Legacy eai workflow request only checks and reports runtime binding status; it does not notify or queue a ticket for a platform operator.',
+      'Legacy eai workflow request checks the workspace capability and reports runtime binding status; it does not notify or queue a ticket for a platform operator.',
     ],
     evidenceToCheck: [
       'workflow readiness status and reason code.',

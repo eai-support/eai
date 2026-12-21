@@ -3022,7 +3022,10 @@ async function promptFeatureOptions(
     ]);
     includeChat = Boolean(answer.includeChat);
   } else {
-    out.warn(`AI chat disabled: ${capabilities["ai-chat"].reasonMessage}`);
+    // The template's useChat hook works without this capability; only the setup question is skipped.
+    out.warn(
+      `AI chat setup skipped (${capabilities["ai-chat"].reasonMessage}). Your app can still call AI chat through the template useChat hook; it spends workspace AI credits.`,
+    );
   }
 
   let includeDocs = false;

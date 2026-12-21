@@ -30,6 +30,8 @@ and said chat was blocked. It is not:
   keeps `eai workflow provision --bind-ai-runtime` as its fix, only for apps that need
   a provisioned workflow runtime.
 - AC-3. Generated error-guidance docs match the catalog.
+- AC-4. When the workspace capability check skips AI chat setup, `eai init` says the
+  app can still call AI chat through `useChat` instead of "AI chat disabled".
 
 ## Out of scope
 
