@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.24 |
-| Released | 2026-12-17 |
-| Last Material Change | Fix deployment status workspace targeting and clarify workflow docs (#3881) |
-| Source Commit | `bc33fdbc7bfd7fe133d939a78947073d70d028d7` |
+| Version | 3.20.25 |
+| Released | 2026-12-21 |
+| Last Material Change | Fix Windows app sign-in credential setup (Issues2025 3920) |
+| Source Commit | `e19cd31c61cbffa5a2d7b4d71dfdd201c102f6ab` |
 
 
 ## Install

@@ -1,7 +1,7 @@
 {
   "name": "@enterpriseai/cli",
   "dist-tags": {
-    "latest": "3.20.24"
+    "latest": "3.20.25"
   },
   "versions": {
     "3.19.5": {
@@ -552,12 +552,36 @@
       },
       "dist": {
         "tarball": "https://eai-support.github.io/eai/registry/-/@enterpriseai/cli-3.20.24.tgz",
-        "shasum": "91a720c29460c4120323f693a61ba66b12d0988e",
-        "integrity": "sha512-BT7aYf8jCWJuLb9ikHa7Tu8Cb4PF+xG6AtOILCIH+P+gaddCp+0pOIGLMjJLBwQwaqWbJtP8iBbDuxGt8Ct2Cw=="
+        "shasum": "258e92822c7911050b03c55845aa1677e466718b",
+        "integrity": "sha512-zwOeWOciyCZIvyhbMxwRpP89MXJKPChUZIhZ3jfKDPOyY34rnodXf2O2GlxFK5fsY80t0GxnttBsu1ifB9xrkA=="
+      }
+    },
+    "3.20.25": {
+      "name": "@enterpriseai/cli",
+      "version": "3.20.25",
+      "description": "EnterpriseAI CLI for app setup, validation, deployment readiness, and platform operations",
+      "bin": {
+        "eai": "dist/index.js"
+      },
+      "engines": {
+        "node": ">=24.0.0"
+      },
+      "dependencies": {
+        "chalk": "5.6.2",
+        "commander": "15.0.0",
+        "dotenv": "17.4.2",
+        "inquirer": "14.0.2",
+        "ora": "9.4.0",
+        "typescript": "6.0.3"
+      },
+      "dist": {
+        "tarball": "https://eai-support.github.io/eai/registry/-/@enterpriseai/cli-3.20.25.tgz",
+        "shasum": "a5ccafe15e5ad01e4ff6c52bf4f198024cb70aea",
+        "integrity": "sha512-SUWkOk8OpBqAdSOworzwUh1dnmwh0FNeu4aloelVsfriujeYuUVSUT+PsYgnc7kGUQumQUarhjzO61P30YnF2Q=="
       }
     }
   },
-  "modified": "2026-12-21T01:50:02.892Z",
+  "modified": "2026-12-21T02:48:08.455Z",
   "time": {
     "3.19.5": "2026-10-13T03:33:26.251Z",
     "3.20.0": "2026-10-14T02:38:51.024Z",
@@ -581,7 +605,8 @@
     "3.20.21": "2026-12-11T06:22:07.292Z",
     "3.20.22": "2026-12-14T05:23:10.403Z",
     "3.20.23": "2026-12-16T03:54:47.625Z",
-    "3.20.24": "2026-12-21T01:50:02.892Z",
-    "modified": "2026-12-21T01:50:02.892Z"
+    "3.20.24": "2026-12-17T00:29:02.602Z",
+    "3.20.25": "2026-12-21T02:48:08.455Z",
+    "modified": "2026-12-21T02:48:08.455Z"
   }
 }
