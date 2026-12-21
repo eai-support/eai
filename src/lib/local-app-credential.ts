@@ -40,7 +40,9 @@ function assignmentKey(line: string): string | undefined {
 async function privateFile(path: string): Promise<void> {
   const file = await lstat(path);
   if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1
-    || (process.getuid && file.uid !== process.getuid()) || (file.mode & 0o077) !== 0)
+    || (process.getuid && file.uid !== process.getuid())
+    // Windows has no POSIX mode bits (Node reports 0o666 for every file), so only the link checks apply there.
+    || (process.platform !== 'win32' && (file.mode & 0o077) !== 0))
     throw new LocalAppCredentialError('App credential recovery requires an owner-only local file.');
 }
 

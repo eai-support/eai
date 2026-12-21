@@ -1,9 +1,19 @@
-import { test, expect } from 'vitest';
+import { test, expect, vi } from 'vitest';
 import { mkdtemp, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalAppCredential } from '../../src/lib/local-app-credential.js';
 import { parse } from 'dotenv';
+
+let windowsStat = false;
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  // Windows has no POSIX permission bits: Node reports every file as 0o666 (0o444 read-only) with uid 0.
+  return { ...actual, lstat: async (path: string) => {
+    const status = await actual.lstat(path);
+    return windowsStat ? Object.assign(status, { mode: (status.mode & ~0o777) | 0o666, uid: 0 }) : status;
+  } };
+});
 
 const binding = { tenantId: 'runtime', appName: 'app', clientId: 'client' };
 async function fixture(run: (root: string) => Promise<void>): Promise<void> {
@@ -149,4 +159,25 @@ test.each(['registration', 'enrollment', 'owner', 'runtime'])('scoped pending cu
   let calls = 0;
   await expect(createLocalAppCredential({ ...options(root, async () => { calls++; return 'never'; }, true), binding: crossed })).rejects.toThrow('different selected app');
   expect(calls).toBe(0);
+}));
+
+test('Windows owner setup is not judged by POSIX mode bits, while POSIX still refuses a shared file', async () => fixture(async root => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const getuid = Object.getOwnPropertyDescriptor(process, 'getuid')!;
+  let calls = 0;
+  windowsStat = true;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    Object.defineProperty(process, 'getuid', { ...getuid, value: undefined });
+    await createLocalAppCredential(options(root, async () => { calls++; return 'windows-fixture-secret'; }));
+    expect(parse(await readFile(join(root, '.env.local'), 'utf8')).ENTRA_CLIENT_SECRET).toBe('windows-fixture-secret');
+    Object.defineProperty(process, 'platform', platform);
+    Object.defineProperty(process, 'getuid', getuid);
+    await expect(createLocalAppCredential(options(root, async () => { calls++; return 'never'; }, true))).rejects.toThrow('owner-only');
+    expect(calls).toBe(1);
+  } finally {
+    windowsStat = false;
+    Object.defineProperty(process, 'platform', platform);
+    Object.defineProperty(process, 'getuid', getuid);
+  }
 }));
