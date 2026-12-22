@@ -2941,6 +2941,31 @@ describe('AI surface contract', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  it('prefers the system Windows VS Code when a user install is also present', async () => {
+    const systemRoot = 'C:\\Program Files\\Microsoft VS Code';
+    const user = windowsVsCodeProbe();
+    const system = windowsVsCodeProbe(systemRoot);
+    const both = new Proxy(user, {
+      get: (_target, name: keyof SurfaceProbe) => (path: string, ...rest: unknown[]) => {
+        const owner = path.startsWith(systemRoot) ? system : user;
+        return (owner[name] as (...args: unknown[]) => unknown)(path, ...rest);
+      },
+    });
+    const inventory = await detectAiSurfaces({
+      platform: 'win32',
+      architecture: 'x64',
+      home: 'C:\\Users\\test',
+      environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
+      preferredSurface: null,
+      probe: both,
+    });
+    expect(inventory.surfaces.find((surface) => surface.id === 'vscode-copilot')).toMatchObject({
+      installed: true,
+      executable: `${systemRoot}\\Code.exe`,
+      verification: { kind: 'vscode-windows', installationRoot: systemRoot },
+    });
+  });
+
   it('rejects Windows VS Code that is unsigned, not Microsoft-signed, redirected, not stable, or without Copilot', async () => {
     const changes = [
       { identity: null },
