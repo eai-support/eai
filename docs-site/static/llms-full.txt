@@ -1,5 +1,5 @@
 # EAI CLI — Full Documentation
-> Source documentation bundle for `@enterpriseai/cli` package source v3.20.25. This snapshot does not certify release-channel publication.
+> Source documentation bundle for `@enterpriseai/cli` package source v3.20.26. This snapshot does not certify release-channel publication.
 > Generated from the public documentation set plus current CLI help output.
 
 ## Install
@@ -1053,7 +1053,7 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.25** (2026-12-21): Fix Windows app sign-in credential setup (Issues2025 3920).
+The current CLI release is **v3.20.26** (2026-12-22): Recognise website-installed VS Code on Windows (Issues2025 3943).
 
 ---
 
@@ -1104,10 +1104,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.25 |
-| Released | 2026-12-21 |
-| Last Material Change | Fix Windows app sign-in credential setup (Issues2025 3920) |
-| Source Commit | `e19cd31c61cbffa5a2d7b4d71dfdd201c102f6ab` |
+| Version | 3.20.26 |
+| Released | 2026-12-22 |
+| Last Material Change | Recognise website-installed VS Code on Windows (Issues2025 3943) |
+| Source Commit | `d25be450c8f53175c2ed1b022ad0785af9f1af6e` |
 
 
 ## Install
@@ -3118,7 +3118,7 @@ Acceptance is not completion. A job with failed stages or `completed_with_errors
 # Error Guidance
 
 This page lists the public-safe error guidance bundled with `@enterpriseai/cli`
-v3.20.25. The same catalog powers human stderr output, JSON output for AI
+v3.20.26. The same catalog powers human stderr output, JSON output for AI
 agents, and `eai errors explain`.
 
 Agents should run read-only diagnostics first, run mutating fixes only when they

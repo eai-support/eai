@@ -180,7 +180,6 @@ export interface SurfaceProbe {
     expected?: ExpectedMacExecutableIdentity,
   ): MacExecutableIdentity | null;
   windowsExecutableIdentity?(path: string): WindowsExecutableIdentity | null;
-  windowsVsCodeInstallationAcl?(path: string): boolean;
   windowsAppxIdentity?(packageName: string): WindowsAppxIdentity | null;
   windowsUrlHandlerExecutable?(scheme: 'claude' | 'ghapp'): string | null;
   linuxPackageIdentity?(path: string): LinuxPackageIdentity | null;
@@ -352,7 +351,7 @@ export type LaunchArtifactVerification =
     })
   | (LaunchFileBinding & {
       kind: 'vscode-catalog';
-      platform: 'win32' | 'linux';
+      platform: 'linux';
       architecture: 'x64' | 'arm64';
       version: string;
       commit: string;
@@ -360,8 +359,15 @@ export type LaunchArtifactVerification =
       cliPath: string;
       catalogArtifactSha256: string;
       applicationTree: DirectoryTreeIdentity;
-      auxiliaryTree?: DirectoryTreeIdentity;
-      visualManifest?: LaunchFileBinding;
+    })
+  | (LaunchFileBinding & {
+      kind: 'vscode-windows';
+      architecture: 'x64' | 'arm64';
+      publisher: string;
+      version: string;
+      commit: string;
+      installationRoot: string;
+      cliPath: string;
     });
 
 export interface LinuxTerminalInvocation {
@@ -372,6 +378,8 @@ export interface LinuxTerminalInvocation {
 export interface AiLaunchExecutionOptions {
   commandPath?: (command: string) => string | null;
   probe?: SurfaceProbe;
+  home?: string;
+  environment?: NodeJS.ProcessEnv;
 }
 
 export interface AiLaunchDispatch {
@@ -402,6 +410,7 @@ const AI_SURFACE_DEFINITIONS: readonly AiSurfaceDefinition[] = [
     launchSupport: 'project-and-prompt',
     commands: ['code'],
     macApplications: ['/Applications/Visual Studio Code.app'],
+    windowsApplications: ['AppData/Local/Programs/Microsoft VS Code/Code.exe'],
     windowsProgramFilesApplications: ['Microsoft VS Code/Code.exe'],
   },
   {
@@ -1409,35 +1418,6 @@ function defaultWindowsExecutableIdentity(path: string): WindowsExecutableIdenti
   }
 }
 
-function defaultWindowsVsCodeInstallationAcl(path: string): boolean {
-  if (process.platform !== 'win32') return false;
-  const script = [
-    "$ErrorActionPreference='Stop'",
-    "$trustedWriters=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')",
-    "$trustedOwners=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')",
-    '$writeMask=[int64]0x500D0156',
-    'function Test-ProtectedNode($item,[bool]$requireProtected,[bool]$ignoreInheritOnly){ if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { exit 1 }; $acl=Get-Acl -LiteralPath $item.FullName; if (-not $acl.AreAccessRulesCanonical -or ($requireProtected -and -not $acl.AreAccessRulesProtected) -or $acl.Sddl -match "NO_ACCESS_CONTROL") { exit 1 }; $owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; if ($trustedOwners -notcontains $owner) { exit 1 }; foreach($rule in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) { if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or $trustedWriters -contains $rule.IdentityReference.Value) { continue }; if ($ignoreInheritOnly -and (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)) { continue }; if (([int64]$rule.FileSystemRights -band $writeMask) -ne 0) { exit 1 } } }',
-    '$programFiles=[System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::ProgramFiles)',
-    '$programFilesItem=Get-Item -Force -LiteralPath $programFiles',
-    "$expected=[System.IO.Path]::GetFullPath((Join-Path $programFilesItem.FullName 'Microsoft VS Code')).TrimEnd([char]92)",
-    '$root=Get-Item -Force -LiteralPath $env:EAI_VSCODE_INSTALLATION',
-    '$rootPath=[System.IO.Path]::GetFullPath($root.FullName).TrimEnd([char]92)',
-    'if (-not [string]::Equals($rootPath,$expected,[System.StringComparison]::OrdinalIgnoreCase)) { exit 1 }',
-    'Test-ProtectedNode $programFilesItem $true $true',
-    'Test-ProtectedNode $root $true $false',
-    '$pending=[System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new(); $pending.Push($root); $count=0',
-    'while($pending.Count -gt 0) { $directory=$pending.Pop(); foreach($item in Get-ChildItem -Force -LiteralPath $directory.FullName) { $count++; if ($count -gt 20000) { exit 1 }; Test-ProtectedNode $item $false $false; if ($item.PSIsContainer) { $pending.Push($item) } } }',
-    "Write-Output 'ok'",
-  ].join('; ');
-  const result = runWindowsMetadataHelper(
-    WINDOWS_POWERSHELL,
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { EAI_VSCODE_INSTALLATION: path },
-    20_000,
-  );
-  return result?.stdout.trim() === 'ok';
-}
-
 function defaultWindowsAppxIdentity(packageName: string): WindowsAppxIdentity | null {
   if (process.platform !== 'win32' || !/^[A-Za-z0-9.-]+$/.test(packageName)) return null;
   const script = [
@@ -1537,32 +1517,16 @@ const VERIFIED_COPILOT_LINUX_DEBS: Readonly<Partial<Record<NodeJS.Architecture, 
 
 const VSCODE_CATALOG_VERSION = '1.136.1';
 const VSCODE_CATALOG_COMMIT = 'a44adf7f53e00964ab890f9f8758a334f1fc15bc';
-const VSCODE_CATALOG_COMMIT_DIRECTORY = VSCODE_CATALOG_COMMIT.slice(0, 10);
+const VSCODE_VERIFICATION_KINDS: Readonly<Partial<Record<NodeJS.Platform, LaunchArtifactVerification['kind']>>> = {
+  darwin: 'mac-application',
+  linux: 'vscode-catalog',
+  win32: 'vscode-windows',
+};
 const VSCODE_CATALOG_LAUNCH_ENVIRONMENT = Object.freeze({
   ELECTRON_RUN_AS_NODE: '1',
   VSCODE_DEV: '',
   VSCODE_IPC_HOOK_CLI: '',
 });
-const WINDOWS_VSCODE_INSTALLATION_ENTRIES = Object.freeze([
-  VSCODE_CATALOG_COMMIT_DIRECTORY,
-  'bin',
-  'Code.exe',
-  'Code.VisualElementsManifest.xml',
-  'unins000.dat',
-  'unins000.exe',
-  'unins000.msg',
-]);
-const WINDOWS_VSCODE_UNINSTALLER_FILES = Object.freeze([
-  'unins000.dat',
-  'unins000.exe',
-  'unins000.msg',
-]);
-const WINDOWS_VSCODE_BIN_ENTRIES = Object.freeze([
-  'code',
-  'code-tunnel.exe',
-  'code.cmd',
-]);
-
 interface VsCodeCatalogFile {
   size: number;
   sha256: string;
@@ -1572,8 +1536,6 @@ interface VsCodeCatalogEntry {
   artifactSha256: string;
   executable: VsCodeCatalogFile;
   applicationTree: Omit<DirectoryTreeIdentity, 'realPath'>;
-  auxiliaryTree?: Omit<DirectoryTreeIdentity, 'realPath'>;
-  visualManifest?: VsCodeCatalogFile;
   packageJson: VsCodeCatalogFile;
   productJson: VsCodeCatalogFile;
   copilotPackageJson: VsCodeCatalogFile;
@@ -1582,55 +1544,15 @@ interface VsCodeCatalogEntry {
   origin: string;
 }
 
-// Exact payloads provisioned by the EAI Setup ARM64 release harness. The
+// Exact Linux payloads provisioned by the EAI Setup ARM64 release harness. The
 // executable alone is insufficient for Electron: bind every application runtime
 // file, including sibling native libraries, so modified code cannot inherit a
 // valid executable signature. Update these values only from a newly verified
 // official asset.
-const VERIFIED_VSCODE_CATALOGS: Readonly<Partial<Record<'win32' | 'linux', Partial<Record<
+const VERIFIED_VSCODE_CATALOGS: Readonly<Partial<Record<'linux', Partial<Record<
   NodeJS.Architecture,
   VsCodeCatalogEntry
 >>>>> = {
-  win32: {
-    arm64: {
-      artifactSha256: '57454d84d55f07b532fcf42295c57a5445054006be668ad7b1c19c9de9f68e31',
-      executable: {
-        size: 218_732_896,
-        sha256: 'c8e8f54f217223f3d4adff4dbd1f529aa7386c3a1705dbe214ecf187b963423e',
-      },
-      applicationTree: {
-        fileCount: 2_463,
-        totalBytes: 782_690_305,
-        sha256: '11009193bf07e51892a0ae9f6030188c7f8914e79ef4344e2f6a3a344807753f',
-      },
-      auxiliaryTree: {
-        fileCount: 3,
-        totalBytes: 25_558_542,
-        sha256: '73fbdad4bf097af9408bdcbe75f4c5cc1741b88b9eedf9d946b338124457408b',
-      },
-      visualManifest: {
-        size: 398,
-        sha256: 'cff3bb59579080b4ac4e69fc8d936c35bbb41455f66f9188ed54f4e31882e68b',
-      },
-      packageJson: {
-        size: 15_233,
-        sha256: '18ce306138992d44d6c0537c386943b277621865d5161e1932e792b09ef766f0',
-      },
-      productJson: {
-        size: 71_150,
-        sha256: '4bdbecbf1cd1a700f4f738216bd0e6f08f561a52e1fd9ca915ea9ff9a6a7a7a6',
-      },
-      copilotPackageJson: {
-        size: 200_790,
-        sha256: '586aa5105751792bedcb7c3ef785d0c1cb1bac8c97812afd50f1349f0a6c1a09',
-      },
-      cliJs: {
-        size: 291_407,
-        sha256: '487137301c6d9ac59dc846a93c17e2f52ba98fdf1670c164dac24b4eb5acad61',
-      },
-      origin: `https://update.code.visualstudio.com/${VSCODE_CATALOG_VERSION}/win32-arm64/stable`,
-    },
-  },
   linux: {
     arm64: {
       artifactSha256: 'baa72f92d3feaa76d015202c57271475ea15809e635587279171a972cdd612a4',
@@ -1669,7 +1591,7 @@ function vsCodeCatalog(
   platform: NodeJS.Platform,
   architecture: NodeJS.Architecture,
 ): VsCodeCatalogEntry | null {
-  if (platform !== 'win32' && platform !== 'linux') return null;
+  if (platform !== 'linux') return null;
   return VERIFIED_VSCODE_CATALOGS[platform]?.[architecture] ?? null;
 }
 
@@ -1853,7 +1775,6 @@ export const systemSurfaceProbe: SurfaceProbe = {
   macApplicationIdentity: defaultMacApplicationIdentity,
   macExecutableIdentity: defaultMacExecutableIdentity,
   windowsExecutableIdentity: defaultWindowsExecutableIdentity,
-  windowsVsCodeInstallationAcl: defaultWindowsVsCodeInstallationAcl,
   windowsAppxIdentity: defaultWindowsAppxIdentity,
   windowsUrlHandlerExecutable: defaultWindowsUrlHandlerExecutable,
   linuxPackageIdentity: defaultLinuxPackageIdentity,
@@ -2294,26 +2215,6 @@ function catalogFileMatches(
     && probe.fileSha256?.(realPath)?.toLowerCase() === expected.sha256);
 }
 
-function catalogFileBinding(
-  path: string,
-  expected: VsCodeCatalogFile,
-  platform: 'win32' | 'linux',
-  probe: SurfaceProbe,
-): LaunchFileBinding | null {
-  if (!catalogFileMatches(path, expected, platform, probe)) return null;
-  const realPath = probe.realPath?.(path);
-  const status = realPath ? probe.fileStatus?.(realPath) : null;
-  if (!realPath || !status) return null;
-  return {
-    realPath,
-    size: status.size,
-    sha256: expected.sha256,
-    ...(status.device === undefined ? {} : { device: status.device }),
-    ...(status.inode === undefined ? {} : { inode: status.inode }),
-    ...(status.modifiedTimeMs === undefined ? {} : { modifiedTimeMs: status.modifiedTimeMs }),
-  };
-}
-
 function vscodeCatalogMetadataMatches(
   resourceRoot: string,
   expected: VsCodeCatalogEntry,
@@ -2380,43 +2281,6 @@ function exactStringRecord(
     ));
 }
 
-function windowsDirectoryHasExactEntries(
-  directory: string,
-  expectedEntries: readonly string[],
-  probe: SurfaceProbe,
-): boolean {
-  const entries = probe.directoryEntries?.(directory);
-  if (!entries || new Set(entries.map((entry) => entry.toLowerCase())).size !== entries.length) return false;
-  const actual = [...entries].map((entry) => entry.toLowerCase()).sort();
-  const expected = expectedEntries.map((entry) => entry.toLowerCase()).sort();
-  return actual.length === expected.length
-    && actual.every((entry, index) => entry === expected[index]);
-}
-
-function windowsVsCodeInstallationRootMatches(
-  installationRoot: string,
-  probe: SurfaceProbe,
-): boolean {
-  if (!windowsDirectoryHasExactEntries(
-    installationRoot,
-    WINDOWS_VSCODE_INSTALLATION_ENTRIES,
-    probe,
-  ) || !windowsDirectoryHasExactEntries(
-    win32Path.join(installationRoot, 'bin'),
-    WINDOWS_VSCODE_BIN_ENTRIES,
-    probe,
-  )) return false;
-  return WINDOWS_VSCODE_UNINSTALLER_FILES.every((file) => {
-    const path = win32Path.join(installationRoot, file);
-    const realPath = probe.realPath?.(path);
-    const status = realPath ? probe.fileStatus?.(realPath) : null;
-    return Boolean(realPath
-      && sameCatalogPath(realPath, path, 'win32')
-      && status?.isFile
-      && !status.isSymbolicLink);
-  });
-}
-
 function catalogTreeShapeMatches(
   actual: DirectoryTreeIdentity | undefined,
   realPath: string,
@@ -2437,13 +2301,27 @@ function vscodeCatalogVerificationShapeMatches(
 ): boolean {
   const verification = surface.verification;
   if (surface.id !== 'vscode-copilot'
-    || (platform !== 'win32' && platform !== 'linux')
-    || verification?.kind !== 'vscode-catalog'
-    || verification.platform !== platform
     || surface.executable === null
-    || !sameCatalogPath(surface.executable, verification.realPath, platform)
+    || (verification?.kind !== 'vscode-catalog' && verification?.kind !== 'vscode-windows')
     || !equalStringArrays(surface.launchArgsPrefix, [verification.cliPath])
-    || !exactStringRecord(surface.launchEnvironment, VSCODE_CATALOG_LAUNCH_ENVIRONMENT)
+    || !exactStringRecord(surface.launchEnvironment, VSCODE_CATALOG_LAUNCH_ENVIRONMENT)) return false;
+
+  if (verification.kind === 'vscode-windows') {
+    const installationRoot = win32Path.dirname(verification.realPath);
+    return platform === 'win32'
+      && win32Path.basename(verification.realPath).toLowerCase() === 'code.exe'
+      && sameCatalogPath(surface.executable, verification.realPath, 'win32')
+      && sameCatalogPath(verification.installationRoot, installationRoot, 'win32')
+      && sameCatalogPath(
+        verification.cliPath,
+        win32Path.join(installationRoot, verification.commit.slice(0, 10), 'resources', 'app', 'out', 'cli.js'),
+        'win32',
+      );
+  }
+
+  if (platform !== 'linux'
+    || verification.platform !== platform
+    || !sameCatalogPath(surface.executable, verification.realPath, platform)
     || verification.version !== VSCODE_CATALOG_VERSION
     || verification.commit !== VSCODE_CATALOG_COMMIT) return false;
   const expected = vsCodeCatalog(platform, verification.architecture);
@@ -2451,34 +2329,6 @@ function vscodeCatalogVerificationShapeMatches(
     || verification.catalogArtifactSha256 !== expected.artifactSha256
     || verification.size !== expected.executable.size
     || verification.sha256 !== expected.executable.sha256) return false;
-
-  if (platform === 'win32') {
-    const installationRoot = win32Path.dirname(verification.realPath);
-    const applicationRoot = win32Path.join(installationRoot, VSCODE_CATALOG_COMMIT_DIRECTORY);
-    const resourceRoot = win32Path.join(applicationRoot, 'resources', 'app');
-    const auxiliaryRoot = win32Path.join(installationRoot, 'bin');
-    const visualManifestPath = win32Path.join(installationRoot, 'Code.VisualElementsManifest.xml');
-    return win32Path.basename(verification.realPath).toLowerCase() === 'code.exe'
-      && sameCatalogPath(verification.installationRoot, installationRoot, 'win32')
-      && sameCatalogPath(verification.cliPath, win32Path.join(resourceRoot, 'out', 'cli.js'), 'win32')
-      && catalogTreeShapeMatches(
-        verification.applicationTree,
-        applicationRoot,
-        expected.applicationTree,
-        'win32',
-      )
-      && catalogTreeShapeMatches(
-        verification.auxiliaryTree,
-        auxiliaryRoot,
-        expected.auxiliaryTree,
-        'win32',
-      )
-      && Boolean(expected.visualManifest
-        && verification.visualManifest
-        && sameCatalogPath(verification.visualManifest.realPath, visualManifestPath, 'win32')
-        && verification.visualManifest.size === expected.visualManifest.size
-        && verification.visualManifest.sha256 === expected.visualManifest.sha256);
-  }
 
   return sameCatalogPath(verification.realPath, '/usr/share/code/code', 'linux')
     && sameCatalogPath(verification.installationRoot, '/usr/share/code', 'linux')
@@ -2488,76 +2338,116 @@ function vscodeCatalogVerificationShapeMatches(
       '/usr/share/code',
       expected.applicationTree,
       'linux',
-    )
-    && verification.auxiliaryTree === undefined
-    && verification.visualManifest === undefined;
+    );
+}
+
+// VS Code's own bin\code.cmd names the folder its CLI runs from. A pending
+// background update stages new_* files beside it and leaves this line alone.
+const WINDOWS_VSCODE_LAUNCHER_LINE =
+  /^"%~dp0\.\.\\Code\.exe" "%~dp0\.\.\\([0-9a-f]{10})\\resources\\app\\out\\cli\.js" %\*\r?$/m;
+
+function windowsVsCodeRegularFile(path: string, probe: SurfaceProbe): boolean {
+  const realPath = probe.realPath?.(path);
+  const status = realPath ? probe.fileStatus?.(realPath) : null;
+  return Boolean(realPath
+    && sameCatalogPath(realPath, path, 'win32')
+    && status?.isFile
+    && !status.isSymbolicLink);
+}
+
+function windowsVsCodeJson(path: string, probe: SurfaceProbe): Record<string, unknown> | null {
+  if (!windowsVsCodeRegularFile(path, probe)) return null;
+  try {
+    const value: unknown = JSON.parse(probe.fileContent?.(path) ?? '');
+    return value !== null && typeof value === 'object' ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+// Authenticode covers Code.exe, not VS Code's JavaScript. As for the other
+// Windows Electron surfaces, EAI relies on the install folder's default
+// permissions for that code and does not check them: a user install is
+// writable by the user already running this CLI, a system install by admins.
+function windowsVsCodeTargetAt(
+  surface: AiSurfaceDefinition,
+  executable: string,
+  probe: SurfaceProbe,
+): SurfaceTarget | null {
+  if (win32Path.basename(executable).toLowerCase() !== 'code.exe') return null;
+  const binding = launchFileBinding(executable, probe, 'win32');
+  const identity = binding ? probe.windowsExecutableIdentity?.(binding.realPath) : null;
+  // Either official build: an ARM64 PC runs x64 VS Code, and this CLI may
+  // itself run there as x64 (EAI Setup's x64 build under emulation).
+  if (!binding
+    || !sameCatalogPath(binding.realPath, executable, 'win32')
+    || !identity
+    || !windowsApplicationIdentityValueMatches(surface, identity, identity.architecture)) return null;
+  const installationRoot = win32Path.dirname(binding.realPath);
+  const launcher = win32Path.join(installationRoot, 'bin', 'code.cmd');
+  const versionFolder = windowsVsCodeRegularFile(launcher, probe)
+    ? probe.fileContent?.(launcher)?.match(WINDOWS_VSCODE_LAUNCHER_LINE)?.[1]
+    : undefined;
+  if (!versionFolder) return null;
+  const resourceRoot = win32Path.join(installationRoot, versionFolder, 'resources', 'app');
+  const cliPath = win32Path.join(resourceRoot, 'out', 'cli.js');
+  const packageMetadata = windowsVsCodeJson(win32Path.join(resourceRoot, 'package.json'), probe);
+  const productMetadata = windowsVsCodeJson(win32Path.join(resourceRoot, 'product.json'), probe);
+  const copilotMetadata = windowsVsCodeJson(
+    win32Path.join(resourceRoot, 'extensions', 'copilot', 'package.json'),
+    probe,
+  );
+  const version = packageMetadata?.version;
+  const commit = productMetadata?.commit;
+  if (!windowsVsCodeRegularFile(cliPath, probe)
+    || packageMetadata?.name !== 'Code'
+    || typeof version !== 'string'
+    || !/^\d+\.\d+\.\d+$/.test(version)
+    || productMetadata?.nameLong !== 'Visual Studio Code'
+    || productMetadata.applicationName !== 'code'
+    || productMetadata.quality !== 'stable'
+    || typeof commit !== 'string'
+    || !/^[0-9a-f]{40}$/.test(commit)
+    || !commit.startsWith(versionFolder)
+    || copilotMetadata?.publisher !== 'GitHub'
+    || copilotMetadata.name !== 'copilot-chat') return null;
+  return {
+    executable: binding.realPath,
+    launchArgsPrefix: [cliPath],
+    launchEnvironment: { ...VSCODE_CATALOG_LAUNCH_ENVIRONMENT },
+    capabilities: ['initial-prompt'],
+    verification: {
+      kind: 'vscode-windows',
+      ...binding,
+      architecture: identity.architecture,
+      publisher: identity.publisher,
+      version,
+      commit,
+      installationRoot,
+      cliPath,
+    },
+  };
 }
 
 function windowsVsCodeTarget(
   surface: AiSurfaceDefinition,
-  architecture: NodeJS.Architecture,
   home: string,
   environment: NodeJS.ProcessEnv,
   probe: SurfaceProbe,
 ): SurfaceTarget | null {
-  const expected = vsCodeCatalog('win32', architecture);
-  if (!expected || (architecture !== 'x64' && architecture !== 'arm64')) return null;
-  for (const candidate of candidateApplicationPaths(surface, 'win32', home, environment)) {
-    if (win32Path.basename(candidate).toLowerCase() !== 'code.exe'
-      || !probe.fileExists(candidate)) continue;
-    const candidateInstallationRoot = win32Path.dirname(candidate);
-    if (!probe.windowsVsCodeInstallationAcl?.(candidateInstallationRoot)) continue;
-    const binding = launchFileBinding(candidate, probe, 'win32');
-    const identity = probe.windowsExecutableIdentity?.(candidate);
-    if (!binding
-      || !sameCatalogPath(binding.realPath, candidate, 'win32')
-      || binding.size !== expected.executable.size
-      || binding.sha256 !== expected.executable.sha256
-      || !identity
-      || !windowsApplicationIdentityValueMatches(surface, identity, architecture)) continue;
-    const installationRoot = win32Path.dirname(binding.realPath);
-    const applicationRoot = win32Path.join(installationRoot, VSCODE_CATALOG_COMMIT_DIRECTORY);
-    const resourceRoot = win32Path.join(applicationRoot, 'resources', 'app');
-    const auxiliaryRoot = win32Path.join(installationRoot, 'bin');
-    const visualManifestPath = win32Path.join(installationRoot, 'Code.VisualElementsManifest.xml');
-    const applicationTree = vscodeCatalogTreeMatches(
-      applicationRoot,
-      expected.applicationTree,
-      'win32',
-      probe,
-    );
-    const auxiliaryTree = expected.auxiliaryTree
-      ? vscodeCatalogTreeMatches(auxiliaryRoot, expected.auxiliaryTree, 'win32', probe)
+  const userInstalls = windowsUserPathCandidates(surface.windowsApplications ?? [], home, environment);
+  // System install first: unchanged for machines that had one, and the install
+  // EAI Setup's release check provisions.
+  const candidates = [
+    ...candidateApplicationPaths(surface, 'win32', home, environment)
+      .filter((candidate) => !userInstalls.includes(candidate)),
+    ...userInstalls,
+  ];
+  for (const candidate of candidates) {
+    const target = probe.fileExists(candidate)
+      ? windowsVsCodeTargetAt(surface, candidate, probe)
       : null;
-    const visualManifest = expected.visualManifest
-      ? catalogFileBinding(visualManifestPath, expected.visualManifest, 'win32', probe)
-      : null;
-    if (!applicationTree
-      || !auxiliaryTree
-      || !visualManifest
-      || !windowsVsCodeInstallationRootMatches(installationRoot, probe)
-      || !vscodeCatalogMetadataMatches(resourceRoot, expected, 'win32', probe)) continue;
-    const cliPath = win32Path.join(resourceRoot, 'out', 'cli.js');
-    return {
-      executable: binding.realPath,
-      launchArgsPrefix: [cliPath],
-      launchEnvironment: { ...VSCODE_CATALOG_LAUNCH_ENVIRONMENT },
-      capabilities: ['initial-prompt'],
-      verification: {
-        kind: 'vscode-catalog',
-        ...binding,
-        platform: 'win32',
-        architecture,
-        version: VSCODE_CATALOG_VERSION,
-        commit: VSCODE_CATALOG_COMMIT,
-        installationRoot,
-        cliPath,
-        catalogArtifactSha256: expected.artifactSha256,
-        applicationTree,
-        auxiliaryTree,
-        visualManifest,
-      },
-    };
+    if (target) return target;
   }
   return null;
 }
@@ -3199,7 +3089,7 @@ function findSurfaceTarget(
 ): SurfaceTarget | null {
   if (surface.id === 'vscode-copilot') {
     if (platform === 'darwin') return macVsCodeTarget(surface, architecture, home, environment, probe);
-    if (platform === 'win32') return windowsVsCodeTarget(surface, architecture, home, environment, probe);
+    if (platform === 'win32') return windowsVsCodeTarget(surface, home, environment, probe);
     if (platform === 'linux') return linuxVsCodeTarget(surface, architecture, home, probe);
     return null;
   }
@@ -3522,12 +3412,9 @@ function canonicalV2InventoryOrThrow(inventory: AiSurfaceInventory): DetectedAiS
     }
     if (installed
       && detected.id === 'vscode-copilot'
-      && ((inventory.platform === 'win32' || inventory.platform === 'linux')
-        ? (detected.verification?.kind !== 'vscode-catalog'
-          || !vscodeCatalogVerificationShapeMatches(detected, inventory.platform))
-        : inventory.platform === 'darwin'
-          ? detected.verification?.kind !== 'mac-application'
-          : true)) {
+      && (detected.verification?.kind !== VSCODE_VERIFICATION_KINDS[inventory.platform]
+        || (inventory.platform !== 'darwin'
+          && !vscodeCatalogVerificationShapeMatches(detected, inventory.platform)))) {
       throw new Error('EAI refused to serialize unauthenticated VS Code catalog evidence.');
     }
   }
@@ -3650,7 +3537,7 @@ export function buildAiLaunchPlan(inventory: AiSurfaceInventory, surfaceId: AiSu
 
   switch (surfaceId) {
     case 'vscode-copilot':
-      if (surface.verification.kind === 'vscode-catalog') {
+      if (surface.verification.kind === 'vscode-catalog' || surface.verification.kind === 'vscode-windows') {
         if (!vscodeCatalogVerificationShapeMatches(surface, inventory.platform)) {
           throw new Error('EAI refused unauthenticated VS Code catalog evidence.');
         }
@@ -3894,27 +3781,12 @@ function unchangedFileBinding(
     && (expected.modifiedTimeMs === undefined || actual.modifiedTimeMs === expected.modifiedTimeMs));
 }
 
-function unchangedCatalogFileBinding(
-  expected: LaunchFileBinding,
-  path: string,
-  catalog: VsCodeCatalogFile,
-  platform: 'win32' | 'linux',
-  probe: SurfaceProbe,
-): boolean {
-  const actual = catalogFileBinding(path, catalog, platform, probe);
-  return Boolean(actual
-    && sameCatalogPath(actual.realPath, expected.realPath, platform)
-    && actual.size === expected.size
-    && actual.sha256 === expected.sha256
-    && (expected.device === undefined || actual.device === expected.device)
-    && (expected.inode === undefined || actual.inode === expected.inode)
-    && (expected.modifiedTimeMs === undefined || actual.modifiedTimeMs === expected.modifiedTimeMs));
-}
-
 function launchArtifactStillAuthenticated(
   plan: LaunchPlan,
   platform: NodeJS.Platform,
   probe: SurfaceProbe,
+  home: string,
+  environment: NodeJS.ProcessEnv,
 ): boolean {
   const verification = plan.verification;
   if (!verification) return false;
@@ -4017,53 +3889,56 @@ function launchArtifactStillAuthenticated(
     return probe.realPath?.(plan.command) === verification.realPath;
   }
 
-  if (verification.kind === 'vscode-catalog') {
+  if (verification.kind === 'vscode-catalog' || verification.kind === 'vscode-windows') {
+    const verificationPlatform = verification.kind === 'vscode-windows' ? 'win32' : verification.platform;
     if (plan.surfaceId !== 'vscode-copilot'
       || plan.surfaceName !== surface.name
       || plan.mode !== 'process'
       || plan.cwd !== plan.projectDirectory
       || plan.preparedPrompt !== true
-      || !sameCatalogPath(plan.command, verification.realPath, verification.platform)
+      || !sameCatalogPath(plan.command, verification.realPath, verificationPlatform)
       || !exactStringRecord(plan.environment ?? {}, VSCODE_CATALOG_LAUNCH_ENVIRONMENT)
       || !equalStringArrays(
         plan.args,
         [verification.cliPath, 'chat', '-m', 'agent', EAI_FIRST_PROMPT],
       )
-      || platform !== verification.platform
-      || (verification.architecture !== 'x64' && verification.architecture !== 'arm64')
-      || verification.version !== VSCODE_CATALOG_VERSION
+      || platform !== verificationPlatform
+      || (verification.architecture !== 'x64' && verification.architecture !== 'arm64')) return false;
+    if (verification.kind === 'vscode-windows') {
+      // Detect again so a plan naming any folder but a user or system install is refused.
+      const current = windowsVsCodeTarget(surface, home, environment, probe)?.verification;
+      return current?.kind === 'vscode-windows'
+        && sameCatalogPath(current.realPath, verification.realPath, 'win32')
+        && unchangedFileBinding(verification, plan.command, platform, probe)
+        && current.architecture === verification.architecture
+        && current.publisher === verification.publisher
+        && current.version === verification.version
+        && current.commit === verification.commit
+        && sameCatalogPath(current.installationRoot, verification.installationRoot, 'win32')
+        && sameCatalogPath(current.cliPath, verification.cliPath, 'win32');
+    }
+    if (verification.version !== VSCODE_CATALOG_VERSION
       || verification.commit !== VSCODE_CATALOG_COMMIT) return false;
-    const installationRoot = verification.platform === 'win32'
-      ? win32Path.dirname(verification.realPath)
-      : '/usr/share/code';
-    if (verification.platform === 'win32'
-      && !probe.windowsVsCodeInstallationAcl?.(installationRoot)) return false;
+    const installationRoot = '/usr/share/code';
     const expected = vsCodeCatalog(verification.platform, verification.architecture);
     if (!expected
       || verification.catalogArtifactSha256 !== expected.artifactSha256
       || verification.size !== expected.executable.size
       || verification.sha256 !== expected.executable.sha256
       || !unchangedFileBinding(verification, plan.command, platform, probe)) return false;
-    const applicationRoot = verification.platform === 'win32'
-      ? win32Path.join(installationRoot, VSCODE_CATALOG_COMMIT_DIRECTORY)
-      : installationRoot;
-    const resourceRoot = verification.platform === 'win32'
-      ? win32Path.join(applicationRoot, 'resources', 'app')
-      : join(applicationRoot, 'resources', 'app');
-    const expectedCliPath = verification.platform === 'win32'
-      ? win32Path.join(resourceRoot, 'out', 'cli.js')
-      : join(resourceRoot, 'out', 'cli.js');
+    const resourceRoot = join(installationRoot, 'resources', 'app');
+    const expectedCliPath = join(resourceRoot, 'out', 'cli.js');
     if (!sameCatalogPath(verification.installationRoot, installationRoot, verification.platform)
       || !sameCatalogPath(verification.cliPath, expectedCliPath, verification.platform)
       || !catalogTreeShapeMatches(
         verification.applicationTree,
-        applicationRoot,
+        installationRoot,
         expected.applicationTree,
         verification.platform,
       )
       || !vscodeCatalogMetadataMatches(resourceRoot, expected, verification.platform, probe)) return false;
     const applicationTree = vscodeCatalogTreeMatches(
-      applicationRoot,
+      installationRoot,
       expected.applicationTree,
       verification.platform,
       probe,
@@ -4077,37 +3952,6 @@ function launchArtifactStillAuthenticated(
       || applicationTree.fileCount !== verification.applicationTree.fileCount
       || applicationTree.totalBytes !== verification.applicationTree.totalBytes
       || applicationTree.sha256 !== verification.applicationTree.sha256) return false;
-    if (verification.platform === 'win32') {
-      const auxiliaryRoot = win32Path.join(installationRoot, 'bin');
-      const auxiliaryTree = expected.auxiliaryTree
-        ? vscodeCatalogTreeMatches(auxiliaryRoot, expected.auxiliaryTree, 'win32', probe)
-        : null;
-      const visualManifestPath = win32Path.join(installationRoot, 'Code.VisualElementsManifest.xml');
-      if (!windowsVsCodeInstallationRootMatches(installationRoot, probe)
-        || !auxiliaryTree
-        || !catalogTreeShapeMatches(
-          verification.auxiliaryTree,
-          auxiliaryRoot,
-          expected.auxiliaryTree,
-          'win32',
-        )
-        || auxiliaryTree.fileCount !== verification.auxiliaryTree?.fileCount
-        || auxiliaryTree.totalBytes !== verification.auxiliaryTree.totalBytes
-        || auxiliaryTree.sha256 !== verification.auxiliaryTree.sha256
-        || !expected.visualManifest
-        || !verification.visualManifest
-        || !unchangedCatalogFileBinding(
-          verification.visualManifest,
-          visualManifestPath,
-          expected.visualManifest,
-          'win32',
-          probe,
-        )) return false;
-      const identity = probe.windowsExecutableIdentity?.(verification.realPath);
-      return Boolean(identity
-        && windowsApplicationIdentityValueMatches(surface, identity, verification.architecture));
-    }
-    if (verification.auxiliaryTree !== undefined || verification.visualManifest !== undefined) return false;
     const header = probe.fileHeader?.(verification.realPath, 64);
     return Boolean(header
       && validElfHeader(header, verification.architecture)
@@ -4226,15 +4070,17 @@ export async function executeAiLaunchPlan(
     }
   }
   if (plan.surfaceId === 'vscode-copilot'
-    && ((platform === 'win32' || platform === 'linux')
-      ? plan.verification?.kind !== 'vscode-catalog'
-      : platform === 'darwin'
-        ? plan.verification?.kind !== 'mac-application'
-        : true)) {
+    && plan.verification?.kind !== VSCODE_VERIFICATION_KINDS[platform]) {
     throw new Error('EAI refused to launch VS Code without platform-authenticated catalog evidence.');
   }
   const probe = options.probe ?? systemSurfaceProbe;
-  if (!launchArtifactStillAuthenticated(plan, platform, probe)) {
+  if (!launchArtifactStillAuthenticated(
+    plan,
+    platform,
+    probe,
+    options.home ?? homedir(),
+    options.environment ?? process.env,
+  )) {
     throw new Error(`EAI refused to launch ${plan.surfaceName} because its authenticated application changed after detection.`);
   }
   if (plan.mode === 'url') {
@@ -4254,12 +4100,12 @@ export async function executeAiLaunchPlan(
       await spawnWindowsCommand(plan.command, plan.args, '/c', plan.cwd, plan.environment);
       return dispatch;
     }
-    if (plan.verification?.kind === 'vscode-catalog') {
+    if (plan.verification?.kind === 'vscode-catalog' || plan.verification?.kind === 'vscode-windows') {
       await spawnDetached(
         plan.command,
         plan.args,
         plan.cwd,
-        sanitizedVsCodeRuntimeEnvironment(plan.verification.platform),
+        sanitizedVsCodeRuntimeEnvironment(platform === 'win32' ? 'win32' : 'linux'),
         undefined,
         true,
         true,

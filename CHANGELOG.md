@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix EAI Setup's AI step on Windows never seeing VS Code installed from the
+  website (Issues2025 3943). `eai start` now recognises a Microsoft-signed
+  stable VS Code in the user or system location, x64 or ARM64, of any version,
+  instead of one pinned 1.136.1 ARM64 all-users build.
+
 - Bundle template v1.0.31 (up from v1.0.27), which adds company sign-in for
   apps: CLI-managed deploy evidence carries the app's
   `EAI_COMPANY_SIGN_IN_ENABLED` and `EAI_TENANT_MODE` settings, and an invalid
