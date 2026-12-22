@@ -696,7 +696,10 @@ hashes and are checked again before launch. Unsupported identities fail closed.
 Official Antigravity 2.0 and Grok Bot releases include Windows ARM64, and their
 Linux downloads include ARM64, but architecture availability alone is not
 proof of identity. EAI reports an installed surface only when that exact build
-matches trusted signer, package, or immutable artifact-catalog evidence.
+matches trusted signer, package, or immutable artifact-catalog evidence. On
+Windows, VS Code from the website (user or system install, any stable release)
+qualifies by its Microsoft signature, the version folder its own `bin\code.cmd`
+names, and its built-in Copilot Chat.
 
 The shared workflow artifacts live under `.specify/`: commands, scripts,
 templates, hooks, memory, logs, and generated feature specs. Runtime state is

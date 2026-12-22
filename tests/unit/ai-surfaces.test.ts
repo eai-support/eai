@@ -95,7 +95,6 @@ function probe(
     linuxPackageIdentity?: LinuxPackageIdentity | null;
     directoryTreeIdentity?: DirectoryTreeIdentity | null;
     entries?: readonly string[];
-    windowsVsCodeInstallationAcl?: boolean;
   }> = {},
 ): SurfaceProbe {
   const commandPaths = new Set(Object.values(commands));
@@ -182,7 +181,6 @@ function probe(
       const identity = evidence[path]?.windowsIdentity;
       return identity ? { ...identity, architecture: identity.architecture ?? 'arm64' } : null;
     },
-    windowsVsCodeInstallationAcl: (path) => evidence[path]?.windowsVsCodeInstallationAcl ?? false,
     windowsAppxIdentity: (packageName) => evidence[packageName]?.windowsAppxIdentity ?? null,
     windowsUrlHandlerExecutable: (scheme) => outputs[`windows-handler:${scheme}`] ?? null,
     linuxPackageIdentity: (path) => evidence[path]?.linuxPackageIdentity ?? null,
@@ -206,13 +204,12 @@ function appImageHeader(machine: 62 | 183): Uint8Array {
 
 const VSCODE_VERSION = '1.136.1';
 const VSCODE_COMMIT = 'a44adf7f53e00964ab890f9f8758a334f1fc15bc';
-const VSCODE_WINDOWS_ROOT = 'C:\\Program Files\\Microsoft VS Code';
+const VSCODE_WINDOWS_VERSION = '1.140.2';
+const VSCODE_WINDOWS_COMMIT = '0f3c5e7a91b2d4c6e8f0a1b3c5d7e9f1a3b5c7d9';
+const VSCODE_WINDOWS_ROOT = 'C:\\Users\\test\\AppData\\Local\\Programs\\Microsoft VS Code';
 const VSCODE_WINDOWS_EXECUTABLE = `${VSCODE_WINDOWS_ROOT}\\Code.exe`;
-const VSCODE_WINDOWS_APPLICATION = `${VSCODE_WINDOWS_ROOT}\\a44adf7f53`;
-const VSCODE_WINDOWS_RESOURCES = `${VSCODE_WINDOWS_ROOT}\\a44adf7f53\\resources\\app`;
-const VSCODE_WINDOWS_CLI = `${VSCODE_WINDOWS_RESOURCES}\\out\\cli.js`;
-const VSCODE_WINDOWS_BIN = `${VSCODE_WINDOWS_ROOT}\\bin`;
-const VSCODE_WINDOWS_MANIFEST = `${VSCODE_WINDOWS_ROOT}\\Code.VisualElementsManifest.xml`;
+const VSCODE_WINDOWS_CLI = `${VSCODE_WINDOWS_ROOT}\\0f3c5e7a91\\resources\\app\\out\\cli.js`;
+const MICROSOFT_PUBLISHER = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US';
 const VSCODE_LINUX_EXECUTABLE = '/usr/share/code/code';
 const VSCODE_LINUX_RESOURCES = '/usr/share/code/resources/app';
 const VSCODE_LINUX_CLI = `${VSCODE_LINUX_RESOURCES}/out/cli.js`;
@@ -236,87 +233,60 @@ function vscodeMetadataContents(root: string, separator: '/' | '\\'): Record<str
   };
 }
 
-function windowsVsCodeCatalogProbe(
-  applicationSha256 = '11009193bf07e51892a0ae9f6030188c7f8914e79ef4344e2f6a3a344807753f',
-  rootEntries: readonly string[] = [
-    'a44adf7f53', 'bin', 'Code.exe', 'Code.VisualElementsManifest.xml',
-    'unins000.dat', 'unins000.exe', 'unins000.msg',
-  ],
-  binEntries: readonly string[] = ['code', 'code-tunnel.exe', 'code.cmd'],
-  aclTrusted = true,
+// A website-style install of a VS Code build EAI has never pinned, with a
+// pending background update staged beside it (new_* files, second folder).
+function windowsVsCodeProbe(
+  root = VSCODE_WINDOWS_ROOT,
+  change: {
+    executableSha256?: string;
+    identity?: WindowsExecutableIdentity | null;
+    launcher?: string;
+    withoutCopilot?: boolean;
+  } = {},
 ): SurfaceProbe {
-  const contents = vscodeMetadataContents(VSCODE_WINDOWS_RESOURCES, '\\');
-  const packagePath = `${VSCODE_WINDOWS_RESOURCES}\\package.json`;
-  const productPath = `${VSCODE_WINDOWS_RESOURCES}\\product.json`;
-  const copilotPath = `${VSCODE_WINDOWS_RESOURCES}\\extensions\\copilot\\package.json`;
-  const uninstallerFiles = rootEntries
-    .filter((entry) => /^unins000[.](?:dat|exe|msg)$/i.test(entry))
-    .map((entry) => `${VSCODE_WINDOWS_ROOT}\\${entry}`);
+  const launcherFor = (folder: string) => [
+    '@echo off', 'setlocal', 'set VSCODE_DEV=', 'set ELECTRON_RUN_AS_NODE=1',
+    `"%~dp0..\\Code.exe" "%~dp0..\\${folder}\\resources\\app\\out\\cli.js" %*`,
+    'IF %ERRORLEVEL% NEQ 0 EXIT /b %ERRORLEVEL%', 'endlocal', '',
+  ].join('\r\n');
+  const appFiles = (folder: string, commit: string, version: string) => {
+    const resources = `${root}\\${folder}\\resources\\app`;
+    return {
+      [`${resources}\\out\\cli.js`]: '',
+      [`${resources}\\package.json`]: JSON.stringify({ name: 'Code', version, main: './out/main.js' }),
+      [`${resources}\\product.json`]: JSON.stringify({
+        nameLong: 'Visual Studio Code', applicationName: 'code', commit, quality: 'stable',
+      }),
+      ...(change.withoutCopilot ? {} : {
+        [`${resources}\\extensions\\copilot\\package.json`]: JSON.stringify({
+          publisher: 'GitHub', name: 'copilot-chat', version: '0.70.1',
+        }),
+      }),
+    };
+  };
+  const contents = {
+    [`${root}\\bin\\code.cmd`]: change.launcher ?? launcherFor('0f3c5e7a91'),
+    [`${root}\\bin\\new_code.cmd`]: launcherFor('7d1e9b3a50'),
+    ...appFiles('0f3c5e7a91', VSCODE_WINDOWS_COMMIT, VSCODE_WINDOWS_VERSION),
+    ...appFiles('7d1e9b3a50', '7d1e9b3a50c4e6f8a0b2d4f6a8c0e2b4d6f8a0c2', '1.141.0'),
+  };
   return probe(
-    { code: `${VSCODE_WINDOWS_ROOT}\\bin\\code.cmd` },
-    [
-      VSCODE_WINDOWS_EXECUTABLE,
-      VSCODE_WINDOWS_CLI,
-      VSCODE_WINDOWS_MANIFEST,
-      packagePath,
-      productPath,
-      copilotPath,
-      ...uninstallerFiles,
-    ],
+    {},
+    [`${root}\\Code.exe`, `${root}\\new_Code.exe`, ...Object.keys(contents)],
     {},
     contents,
     {},
     {
-      [VSCODE_WINDOWS_EXECUTABLE]: {
-        status: { isFile: true, executable: true, mode: 0, size: 218_732_896 },
-        sha256: 'c8e8f54f217223f3d4adff4dbd1f529aa7386c3a1705dbe214ecf187b963423e',
-        windowsIdentity: {
-          productName: 'Visual Studio Code',
-          companyName: 'Microsoft Corporation',
-          publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
-          architecture: 'arm64',
-        },
-      },
-      [VSCODE_WINDOWS_APPLICATION]: {
-        directoryTreeIdentity: {
-          realPath: VSCODE_WINDOWS_APPLICATION,
-          fileCount: 2_463,
-          totalBytes: 782_690_305,
-          sha256: applicationSha256,
-        },
-      },
-      [VSCODE_WINDOWS_BIN]: {
-        entries: binEntries,
-        directoryTreeIdentity: {
-          realPath: VSCODE_WINDOWS_BIN,
-          fileCount: 3,
-          totalBytes: 25_558_542,
-          sha256: '73fbdad4bf097af9408bdcbe75f4c5cc1741b88b9eedf9d946b338124457408b',
-        },
-      },
-      [VSCODE_WINDOWS_MANIFEST]: {
-        status: { isFile: true, executable: false, mode: 0, size: 398 },
-        sha256: 'cff3bb59579080b4ac4e69fc8d936c35bbb41455f66f9188ed54f4e31882e68b',
-      },
-      [packagePath]: {
-        status: { isFile: true, executable: false, mode: 0, size: 15_233 },
-        sha256: '18ce306138992d44d6c0537c386943b277621865d5161e1932e792b09ef766f0',
-      },
-      [productPath]: {
-        status: { isFile: true, executable: false, mode: 0, size: 71_150 },
-        sha256: '4bdbecbf1cd1a700f4f738216bd0e6f08f561a52e1fd9ca915ea9ff9a6a7a7a6',
-      },
-      [copilotPath]: {
-        status: { isFile: true, executable: false, mode: 0, size: 200_790 },
-        sha256: '586aa5105751792bedcb7c3ef785d0c1cb1bac8c97812afd50f1349f0a6c1a09',
-      },
-      [VSCODE_WINDOWS_CLI]: {
-        status: { isFile: true, executable: false, mode: 0, size: 291_407 },
-        sha256: '487137301c6d9ac59dc846a93c17e2f52ba98fdf1670c164dac24b4eb5acad61',
-      },
-      [VSCODE_WINDOWS_ROOT]: {
-        entries: rootEntries,
-        windowsVsCodeInstallationAcl: aclTrusted,
+      [`${root}\\Code.exe`]: {
+        sha256: change.executableSha256 ?? 'c'.repeat(64),
+        windowsIdentity: change.identity === undefined
+          ? {
+              productName: 'Visual Studio Code',
+              companyName: 'Microsoft Corporation',
+              publisher: MICROSOFT_PUBLISHER,
+              architecture: 'x64',
+            }
+          : change.identity,
       },
     },
   );
@@ -2890,181 +2860,110 @@ describe('AI surface contract', () => {
     }
   });
 
-  it('rejects signed Windows Code.exe as a host for mutable CLI JavaScript', async () => {
-    const codeShim = 'C:\\Users\\test\\AppData\\Local\\Programs\\Microsoft VS Code\\bin\\code.cmd';
-    const codeExe = 'C:\\Users\\test\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe';
-    const cliScript = 'C:\\Users\\test\\AppData\\Local\\Programs\\Microsoft VS Code\\a5b5009513\\resources\\app\\out\\cli.js';
-    const builtInCopilot = 'C:\\Users\\test\\AppData\\Local\\Programs\\Microsoft VS Code\\a5b5009513\\resources\\app\\extensions\\copilot';
+  it.each([
+    ['user x64', VSCODE_WINDOWS_ROOT, { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }, 'x64'],
+    // x64 EAI Setup under emulation on an ARM64 PC with the ARM64 website build.
+    ['system ARM64', 'C:\\Program Files\\Microsoft VS Code', {}, 'arm64'],
+  ] as const)('accepts a signed stable Windows VS Code %s install of any version and revalidates it before launch', async (
+    _kind,
+    root,
+    environment,
+    codeArchitecture,
+  ) => {
+    const identity = {
+      productName: 'Visual Studio Code',
+      companyName: 'Microsoft Corporation',
+      publisher: MICROSOFT_PUBLISHER,
+      architecture: codeArchitecture,
+    };
+    const cliPath = `${root}\\0f3c5e7a91\\resources\\app\\out\\cli.js`;
     const inventory = await detectAiSurfaces({
       platform: 'win32',
-      architecture: 'arm64',
+      architecture: 'x64',
       home: 'C:\\Users\\test',
+      environment,
       projectDirectory: 'C:\\work\\customer-portal',
       preferredSurface: null,
-      probe: probe(
-        { code: codeShim },
-        [codeShim, codeExe, cliScript, builtInCopilot],
-        {},
-        { [codeShim]: '@echo off\n"%~dp0..\\Code.exe" "%~dp0..\\a5b5009513\\resources\\app\\out\\cli.js" %*' },
-        {},
-        {
-          [codeExe]: {
-            windowsIdentity: {
-              productName: 'Visual Studio Code',
-              publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
-            },
-          },
-        },
-      ),
+      probe: windowsVsCodeProbe(root, { identity }),
     });
-
-    expect(inventory.surfaces.find((surface) => surface.id === 'vscode-copilot')).toMatchObject({
-      installed: false,
-      executable: null,
-    });
-    expect(() => buildAiLaunchPlan(inventory, 'vscode-copilot')).toThrow('is not installed');
-  });
-
-  it('accepts and revalidates the exact ARM64 Windows VS Code and Copilot payload', async () => {
-    const inventory = await detectAiSurfaces({
-      platform: 'win32',
-      architecture: 'arm64',
-      home: 'C:\\Users\\test',
-      environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
-      projectDirectory: 'C:\\work\\customer-portal',
-      preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(),
-    });
-    const surface = inventory.surfaces.find((candidate) => candidate.id === 'vscode-copilot');
-    expect(surface).toMatchObject({
+    expect(inventory.surfaces.find((candidate) => candidate.id === 'vscode-copilot')).toMatchObject({
       installed: true,
-      executable: VSCODE_WINDOWS_EXECUTABLE,
+      executable: `${root}\\Code.exe`,
+      launchArgsPrefix: [cliPath],
       capabilities: ['initial-prompt'],
       launchSupport: 'project-and-prompt',
       verification: {
-        kind: 'vscode-catalog',
-        platform: 'win32',
-        architecture: 'arm64',
-        version: VSCODE_VERSION,
-        commit: VSCODE_COMMIT,
+        kind: 'vscode-windows',
+        architecture: codeArchitecture,
+        publisher: MICROSOFT_PUBLISHER,
+        version: VSCODE_WINDOWS_VERSION,
+        commit: VSCODE_WINDOWS_COMMIT,
+        installationRoot: root,
+        cliPath,
       },
     });
+    expect(() => serializeAiSurfaceInventory(inventory, 'v2')).not.toThrow();
     const plan = buildAiLaunchPlan(inventory, 'vscode-copilot');
     expect(plan).toMatchObject({
       mode: 'process',
-      command: VSCODE_WINDOWS_EXECUTABLE,
-      args: [VSCODE_WINDOWS_CLI, 'chat', '-m', 'agent', expect.stringContaining('repository EAI skill')],
-      environment: {
-        ELECTRON_RUN_AS_NODE: '1',
-        VSCODE_DEV: '',
-        VSCODE_IPC_HOOK_CLI: '',
-      },
+      command: `${root}\\Code.exe`,
+      args: [cliPath, 'chat', '-m', 'agent', expect.stringContaining('repository EAI skill')],
+      environment: { ELECTRON_RUN_AS_NODE: '1', VSCODE_DEV: '', VSCODE_IPC_HOOK_CLI: '' },
       preparedPrompt: true,
     });
 
     spawnMock.mockReset();
     allowDetachedLaunch();
-    await expect(executeAiLaunchPlan(plan, 'win32', {
-      probe: windowsVsCodeCatalogProbe(),
-    })).resolves.toEqual({ dispatched: true, confirmed: false });
+    await expect(executeAiLaunchPlan(plan, 'win32', { probe: windowsVsCodeProbe(root, { identity }) }))
+      .resolves.toEqual({ dispatched: true, confirmed: false });
     expect(spawnMock).toHaveBeenCalledWith(
-      VSCODE_WINDOWS_EXECUTABLE,
+      `${root}\\Code.exe`,
       plan.args,
       expect.objectContaining({ cwd: 'C:\\work\\customer-portal', detached: true }),
     );
     spawnMock.mockReset();
     await expect(executeAiLaunchPlan(plan, 'win32', {
-      probe: windowsVsCodeCatalogProbe('0'.repeat(64)),
+      probe: windowsVsCodeProbe(root, { identity, executableSha256: '0'.repeat(64) }),
     })).rejects.toThrow('authenticated application changed after detection');
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it('requires the cataloged Windows VS Code SystemSetup tree to retain protected Program Files ACLs', async () => {
-    expect(AI_SURFACES.find((surface) => surface.id === 'vscode-copilot')).toMatchObject({
-      windowsProgramFilesApplications: ['Microsoft VS Code/Code.exe'],
-    });
-    expect(AI_SURFACES.find((surface) => surface.id === 'vscode-copilot')?.windowsApplications).toBeUndefined();
-
-    const rejected = await detectAiSurfaces({
-      platform: 'win32',
-      architecture: 'arm64',
-      home: 'C:\\Users\\test',
-      projectDirectory: 'C:\\work\\customer-portal',
-      preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(undefined, undefined, undefined, false),
-    });
-    expect(rejected.surfaces.find((surface) => surface.id === 'vscode-copilot')).toMatchObject({
-      installed: false,
-      executable: null,
-    });
-
-    const accepted = await detectAiSurfaces({
-      platform: 'win32',
-      architecture: 'arm64',
-      home: 'C:\\Users\\test',
-      projectDirectory: 'C:\\work\\customer-portal',
-      preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(),
-    });
-    const plan = buildAiLaunchPlan(accepted, 'vscode-copilot');
-    spawnMock.mockReset();
-    await expect(executeAiLaunchPlan(plan, 'win32', {
-      probe: windowsVsCodeCatalogProbe(undefined, undefined, undefined, false),
-    })).rejects.toThrow('authenticated application changed after detection');
-    expect(spawnMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects Windows VS Code when updater residue changes the authenticated install root', async () => {
-    const inventory = await detectAiSurfaces({
-      platform: 'win32',
-      architecture: 'arm64',
-      home: 'C:\\Users\\test',
-      environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
-      preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(
-        undefined,
-        [
-          'a44adf7f53', 'bin', 'Code.exe', 'Code.VisualElementsManifest.xml',
-          'new_Code.exe', 'unins000.dat', 'unins000.exe', 'unins000.msg',
-        ],
-      ),
-    });
-
-    expect(inventory.surfaces.find((surface) => surface.id === 'vscode-copilot')).toMatchObject({
-      installed: false,
-      executable: null,
-    });
-  });
-
-  it('rejects Windows VS Code when updater residue changes the authenticated bin directory', async () => {
-    const inventory = await detectAiSurfaces({
-      platform: 'win32',
-      architecture: 'arm64',
-      home: 'C:\\Users\\test',
-      environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
-      preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(
-        undefined,
-        undefined,
-        ['code', 'code-tunnel.exe', 'code.cmd', 'new_code', 'new_code-tunnel.exe', 'new_code.cmd'],
-      ),
-    });
-
-    expect(inventory.surfaces.find((surface) => surface.id === 'vscode-copilot')).toMatchObject({
-      installed: false,
-      executable: null,
-    });
+  it('rejects Windows VS Code that is unsigned, not Microsoft-signed, redirected, or without Copilot', async () => {
+    const changes = [
+      { identity: null },
+      { identity: {
+        productName: 'Visual Studio Code',
+        companyName: 'Microsoft Corporation',
+        publisher: 'CN=Someone Else, O=Someone Else, C=US',
+        architecture: 'x64' as const,
+      } },
+      { launcher: '"%~dp0..\\Code.exe" "C:\\Users\\Public\\cli.js" %*' },
+      { launcher: '"%~dp0..\\Code.exe" "%~dp0..\\1111111111\\resources\\app\\out\\cli.js" %*' },
+      { withoutCopilot: true },
+    ];
+    for (const change of changes) {
+      const inventory = await detectAiSurfaces({
+        platform: 'win32',
+        architecture: 'x64',
+        home: 'C:\\Users\\test',
+        environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
+        preferredSurface: null,
+        probe: windowsVsCodeProbe(VSCODE_WINDOWS_ROOT, change),
+      });
+      expect(inventory.surfaces.find((surface) => surface.id === 'vscode-copilot'), JSON.stringify(change))
+        .toMatchObject({ installed: false, executable: null });
+    }
   });
 
   it('binds VS Code capabilities and launch semantics to the authenticated catalog record', async () => {
     const inventory = await detectAiSurfaces({
       platform: 'win32',
-      architecture: 'arm64',
+      architecture: 'x64',
       home: 'C:\\Users\\test',
       environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
       projectDirectory: 'C:\\work\\customer-portal',
       preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(),
+      probe: windowsVsCodeProbe(),
     });
     const surface = inventory.surfaces.find((candidate) => candidate.id === 'vscode-copilot')!;
     surface.launchArgsPrefix = ['C:\\attacker\\cli.js'];
@@ -3079,7 +2978,7 @@ describe('AI surface contract', () => {
     plan.args = [VSCODE_WINDOWS_CLI, 'chat', '-m', 'agent', 'attacker-controlled prompt'];
     spawnMock.mockReset();
     await expect(executeAiLaunchPlan(plan, 'win32', {
-      probe: windowsVsCodeCatalogProbe(),
+      probe: windowsVsCodeProbe(),
     })).rejects.toThrow('authenticated application changed after detection');
     expect(spawnMock).not.toHaveBeenCalled();
   });
@@ -3087,12 +2986,12 @@ describe('AI surface contract', () => {
   it('rejects a signed Code executable substituted for the required Windows catalog proof', async () => {
     const inventory = await detectAiSurfaces({
       platform: 'win32',
-      architecture: 'arm64',
+      architecture: 'x64',
       home: 'C:\\Users\\test',
       environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
       projectDirectory: 'C:\\work\\customer-portal',
       preferredSurface: null,
-      probe: windowsVsCodeCatalogProbe(),
+      probe: windowsVsCodeProbe(),
     });
     const surface = inventory.surfaces.find((candidate) => candidate.id === 'vscode-copilot')!;
     surface.capabilities = [];
@@ -3102,12 +3001,12 @@ describe('AI surface contract', () => {
     surface.verification = {
       kind: 'windows-executable',
       realPath: VSCODE_WINDOWS_EXECUTABLE,
-      size: 218_732_896,
-      sha256: 'c8e8f54f217223f3d4adff4dbd1f529aa7386c3a1705dbe214ecf187b963423e',
-      architecture: 'arm64',
+      size: 1024,
+      sha256: 'c'.repeat(64),
+      architecture: 'x64',
       productName: 'Visual Studio Code',
       companyName: 'Microsoft Corporation',
-      publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+      publisher: MICROSOFT_PUBLISHER,
     };
 
     expect(() => serializeAiSurfaceInventory(inventory, 'v2')).toThrow(
@@ -3132,7 +3031,7 @@ describe('AI surface contract', () => {
     };
     spawnMock.mockReset();
     await expect(executeAiLaunchPlan(forgedPlan, 'win32', {
-      probe: windowsVsCodeCatalogProbe(),
+      probe: windowsVsCodeProbe(),
     })).rejects.toThrow('without platform-authenticated catalog evidence');
     expect(spawnMock).not.toHaveBeenCalled();
   });
