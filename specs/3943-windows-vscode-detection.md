@@ -17,7 +17,8 @@ hashes, so a normal install was never reported as installed.
 
 ## Change
 
-VS Code on Windows (user or system install, x64 or ARM64, any stable release) is recognised when:
+VS Code on Windows (system install first, then user install; x64 or ARM64; any stable release)
+is recognised when:
 
 - `Code.exe` has a valid Authenticode signature from Microsoft Corporation, product name
   "Visual Studio Code", an x64 or ARM64 build (an ARM64 PC runs both, and the CLI may run as
@@ -26,15 +27,16 @@ VS Code on Windows (user or system install, x64 or ARM64, any stable release) is
   `product.json` is stable Visual Studio Code with a matching commit;
 - the built-in GitHub Copilot Chat extension is present.
 
-Just before launch EAI repeats these checks and requires the same `Code.exe` bytes, version,
-commit and CLI script. Launch is unchanged: `Code.exe cli.js chat -m agent <prompt>`.
+Just before launch EAI detects again over the same two locations and requires the same
+`Code.exe` path and bytes, version, commit and CLI script path. Launch is unchanged.
 
-Security trade-off: Authenticode covers `Code.exe`, not VS Code's JavaScript. That code is
-protected by the install folder's permissions, as for the other Windows Electron surfaces EAI
-already accepts (Claude, GitHub Copilot app, Antigravity). A user install can be changed by
-programs running as that user, who can already change the EAI CLI itself (also a per-user
-install); a system install only by administrators. The old exact-hash catalog blocked that case
-but recognised no install a customer actually has.
+Security trade-off: Authenticode covers `Code.exe`, not VS Code's JavaScript, whose bytes EAI
+no longer pins. EAI relies on Windows' default folder permissions for that code and does not
+check them, as for the other Windows Electron surfaces it already accepts (Claude, GitHub
+Copilot app, Antigravity). A user install can be changed by programs running as that user, who
+can already change the EAI CLI itself (also a per-user install); a system install by
+administrators. The old exact-hash catalog and ACL walk blocked that case but recognised no
+install a customer actually has.
 
 ## Config keys added
 
@@ -43,10 +45,10 @@ None.
 ## Acceptance criteria
 
 - AC-1. A Microsoft-signed user or system install of an unpinned stable VS Code (x64 build, or
-  ARM64 build with an x64 CLI) is reported installed with the initial prompt, and a changed
-  `Code.exe` is refused at launch.
-- AC-2. An unsigned or non-Microsoft `Code.exe`, a `code.cmd` that points elsewhere, or no
-  built-in Copilot is not reported installed.
+  ARM64 build with an x64 CLI) is reported installed with the initial prompt. A changed
+  `Code.exe`, an update applied since detection, or another user's install is refused at launch.
+- AC-2. An unsigned or non-Microsoft `Code.exe`, a `code.cmd` or script that points elsewhere, a
+  commit or quality mismatch, or no built-in Copilot is not reported installed.
 
 ## Out of scope
 

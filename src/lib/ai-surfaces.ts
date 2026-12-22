@@ -378,6 +378,8 @@ export interface LinuxTerminalInvocation {
 export interface AiLaunchExecutionOptions {
   commandPath?: (command: string) => string | null;
   probe?: SurfaceProbe;
+  home?: string;
+  environment?: NodeJS.ProcessEnv;
 }
 
 export interface AiLaunchDispatch {
@@ -2364,9 +2366,9 @@ function windowsVsCodeJson(path: string, probe: SurfaceProbe): Record<string, un
 }
 
 // Authenticode covers Code.exe, not VS Code's JavaScript. As for the other
-// Windows Electron surfaces, the install folder's permissions protect that
-// code: a user install is writable only by the user already running this CLI,
-// a system install only by administrators.
+// Windows Electron surfaces, EAI relies on the install folder's default
+// permissions for that code and does not check them: a user install is
+// writable by the user already running this CLI, a system install by admins.
 function windowsVsCodeTargetAt(
   surface: AiSurfaceDefinition,
   executable: string,
@@ -2433,7 +2435,15 @@ function windowsVsCodeTarget(
   environment: NodeJS.ProcessEnv,
   probe: SurfaceProbe,
 ): SurfaceTarget | null {
-  for (const candidate of candidateApplicationPaths(surface, 'win32', home, environment)) {
+  const userInstalls = windowsUserPathCandidates(surface.windowsApplications ?? [], home, environment);
+  // System install first: unchanged for machines that had one, and the install
+  // EAI Setup's release check provisions.
+  const candidates = [
+    ...candidateApplicationPaths(surface, 'win32', home, environment)
+      .filter((candidate) => !userInstalls.includes(candidate)),
+    ...userInstalls,
+  ];
+  for (const candidate of candidates) {
     const target = probe.fileExists(candidate)
       ? windowsVsCodeTargetAt(surface, candidate, probe)
       : null;
@@ -3775,6 +3785,8 @@ function launchArtifactStillAuthenticated(
   plan: LaunchPlan,
   platform: NodeJS.Platform,
   probe: SurfaceProbe,
+  home: string,
+  environment: NodeJS.ProcessEnv,
 ): boolean {
   const verification = plan.verification;
   if (!verification) return false;
@@ -3893,8 +3905,10 @@ function launchArtifactStillAuthenticated(
       || platform !== verificationPlatform
       || (verification.architecture !== 'x64' && verification.architecture !== 'arm64')) return false;
     if (verification.kind === 'vscode-windows') {
-      const current = windowsVsCodeTargetAt(surface, verification.realPath, probe)?.verification;
+      // Detect again so a plan naming any folder but a user or system install is refused.
+      const current = windowsVsCodeTarget(surface, home, environment, probe)?.verification;
       return current?.kind === 'vscode-windows'
+        && sameCatalogPath(current.realPath, verification.realPath, 'win32')
         && unchangedFileBinding(verification, plan.command, platform, probe)
         && current.architecture === verification.architecture
         && current.publisher === verification.publisher
@@ -4060,7 +4074,13 @@ export async function executeAiLaunchPlan(
     throw new Error('EAI refused to launch VS Code without platform-authenticated catalog evidence.');
   }
   const probe = options.probe ?? systemSurfaceProbe;
-  if (!launchArtifactStillAuthenticated(plan, platform, probe)) {
+  if (!launchArtifactStillAuthenticated(
+    plan,
+    platform,
+    probe,
+    options.home ?? homedir(),
+    options.environment ?? process.env,
+  )) {
     throw new Error(`EAI refused to launch ${plan.surfaceName} because its authenticated application changed after detection.`);
   }
   if (plan.mode === 'url') {

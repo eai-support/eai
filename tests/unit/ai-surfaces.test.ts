@@ -241,6 +241,8 @@ function windowsVsCodeProbe(
     executableSha256?: string;
     identity?: WindowsExecutableIdentity | null;
     launcher?: string;
+    product?: Record<string, unknown>;
+    realPaths?: Record<string, string>;
     withoutCopilot?: boolean;
   } = {},
 ): SurfaceProbe {
@@ -249,13 +251,13 @@ function windowsVsCodeProbe(
     `"%~dp0..\\Code.exe" "%~dp0..\\${folder}\\resources\\app\\out\\cli.js" %*`,
     'IF %ERRORLEVEL% NEQ 0 EXIT /b %ERRORLEVEL%', 'endlocal', '',
   ].join('\r\n');
-  const appFiles = (folder: string, commit: string, version: string) => {
+  const appFiles = (folder: string, commit: string, version: string, product = {}) => {
     const resources = `${root}\\${folder}\\resources\\app`;
     return {
       [`${resources}\\out\\cli.js`]: '',
       [`${resources}\\package.json`]: JSON.stringify({ name: 'Code', version, main: './out/main.js' }),
       [`${resources}\\product.json`]: JSON.stringify({
-        nameLong: 'Visual Studio Code', applicationName: 'code', commit, quality: 'stable',
+        nameLong: 'Visual Studio Code', applicationName: 'code', commit, quality: 'stable', ...product,
       }),
       ...(change.withoutCopilot ? {} : {
         [`${resources}\\extensions\\copilot\\package.json`]: JSON.stringify({
@@ -267,7 +269,7 @@ function windowsVsCodeProbe(
   const contents = {
     [`${root}\\bin\\code.cmd`]: change.launcher ?? launcherFor('0f3c5e7a91'),
     [`${root}\\bin\\new_code.cmd`]: launcherFor('7d1e9b3a50'),
-    ...appFiles('0f3c5e7a91', VSCODE_WINDOWS_COMMIT, VSCODE_WINDOWS_VERSION),
+    ...appFiles('0f3c5e7a91', VSCODE_WINDOWS_COMMIT, VSCODE_WINDOWS_VERSION, change.product),
     ...appFiles('7d1e9b3a50', '7d1e9b3a50c4e6f8a0b2d4f6a8c0e2b4d6f8a0c2', '1.141.0'),
   };
   return probe(
@@ -275,7 +277,7 @@ function windowsVsCodeProbe(
     [`${root}\\Code.exe`, `${root}\\new_Code.exe`, ...Object.keys(contents)],
     {},
     contents,
-    {},
+    change.realPaths ?? {},
     {
       [`${root}\\Code.exe`]: {
         sha256: change.executableSha256 ?? 'c'.repeat(64),
@@ -2914,21 +2916,32 @@ describe('AI surface contract', () => {
 
     spawnMock.mockReset();
     allowDetachedLaunch();
-    await expect(executeAiLaunchPlan(plan, 'win32', { probe: windowsVsCodeProbe(root, { identity }) }))
-      .resolves.toEqual({ dispatched: true, confirmed: false });
+    await expect(executeAiLaunchPlan(plan, 'win32', {
+      probe: windowsVsCodeProbe(root, { identity }),
+      home: 'C:\\Users\\test',
+      environment,
+    })).resolves.toEqual({ dispatched: true, confirmed: false });
     expect(spawnMock).toHaveBeenCalledWith(
       `${root}\\Code.exe`,
       plan.args,
       expect.objectContaining({ cwd: 'C:\\work\\customer-portal', detached: true }),
     );
     spawnMock.mockReset();
-    await expect(executeAiLaunchPlan(plan, 'win32', {
-      probe: windowsVsCodeProbe(root, { identity, executableSha256: '0'.repeat(64) }),
-    })).rejects.toThrow('authenticated application changed after detection');
+    for (const changed of [
+      { executableSha256: '0'.repeat(64) },
+      // The staged background update was applied between detection and launch.
+      { launcher: '"%~dp0..\\Code.exe" "%~dp0..\\7d1e9b3a50\\resources\\app\\out\\cli.js" %*' },
+    ]) {
+      await expect(executeAiLaunchPlan(plan, 'win32', {
+        probe: windowsVsCodeProbe(root, { identity, ...changed }),
+        home: 'C:\\Users\\test',
+        environment,
+      })).rejects.toThrow('authenticated application changed after detection');
+    }
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it('rejects Windows VS Code that is unsigned, not Microsoft-signed, redirected, or without Copilot', async () => {
+  it('rejects Windows VS Code that is unsigned, not Microsoft-signed, redirected, not stable, or without Copilot', async () => {
     const changes = [
       { identity: null },
       { identity: {
@@ -2939,6 +2952,10 @@ describe('AI surface contract', () => {
       } },
       { launcher: '"%~dp0..\\Code.exe" "C:\\Users\\Public\\cli.js" %*' },
       { launcher: '"%~dp0..\\Code.exe" "%~dp0..\\1111111111\\resources\\app\\out\\cli.js" %*' },
+      { product: { commit: '1'.repeat(40) } },
+      { product: { quality: 'insider' } },
+      // cli.js is a junction to another existing script.
+      { realPaths: { [VSCODE_WINDOWS_CLI]: VSCODE_WINDOWS_CLI.replace('0f3c5e7a91', '7d1e9b3a50') } },
       { withoutCopilot: true },
     ];
     for (const change of changes) {
@@ -2975,10 +2992,21 @@ describe('AI surface contract', () => {
 
     surface.launchArgsPrefix = [VSCODE_WINDOWS_CLI];
     const plan = buildAiLaunchPlan(inventory, 'vscode-copilot');
-    plan.args = [VSCODE_WINDOWS_CLI, 'chat', '-m', 'agent', 'attacker-controlled prompt'];
+    const forgedPlan = {
+      ...plan,
+      args: [VSCODE_WINDOWS_CLI, 'chat', '-m', 'agent', 'attacker-controlled prompt'],
+    };
     spawnMock.mockReset();
+    await expect(executeAiLaunchPlan(forgedPlan, 'win32', {
+      probe: windowsVsCodeProbe(),
+      home: 'C:\\Users\\test',
+      environment: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' },
+    })).rejects.toThrow('authenticated application changed after detection');
+    // Another user's VS Code is not a user or system install for this user.
     await expect(executeAiLaunchPlan(plan, 'win32', {
       probe: windowsVsCodeProbe(),
+      home: 'C:\\Users\\other',
+      environment: { LOCALAPPDATA: 'C:\\Users\\other\\AppData\\Local' },
     })).rejects.toThrow('authenticated application changed after detection');
     expect(spawnMock).not.toHaveBeenCalled();
   });
