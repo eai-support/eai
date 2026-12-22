@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.25 |
-| Released | 2026-12-21 |
-| Last Material Change | Fix Windows app sign-in credential setup (Issues2025 3920) |
-| Source Commit | `e19cd31c61cbffa5a2d7b4d71dfdd201c102f6ab` |
+| Version | 3.20.26 |
+| Released | 2026-12-22 |
+| Last Material Change | Recognise website-installed VS Code on Windows (Issues2025 3943) |
+| Source Commit | `d25be450c8f53175c2ed1b022ad0785af9f1af6e` |
 
 
 ## Install
