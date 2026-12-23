@@ -14,10 +14,10 @@ and gofer asset refresh.
 
 | Field | Value |
 | --- | --- |
-| Version | 3.20.25 |
-| Released | 2026-12-21 |
-| Last Material Change | Fix Windows app sign-in credential setup (Issues2025 3920) |
-| Source Commit | `e19cd31c61cbffa5a2d7b4d71dfdd201c102f6ab` |
+| Version | 3.20.26 |
+| Released | 2026-12-23 |
+| Last Material Change | Bundle app template v1.0.38 |
+| Source Commit | `10ab7703932156ea46a2050765e1051546e08f8d` |
 
 
 ## Install

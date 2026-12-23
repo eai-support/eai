@@ -45,12 +45,5 @@
       "commit": "80be06483771d6fa65e0365b3da7d224084bc615"
     }
   },
-  "bundledTemplateEnvironments": [
-    "test-ae",
-    "test-cc",
-    "test-swc",
-    "prod-ae",
-    "prod-cc",
-    "prod-swc"
-  ]
+  "bundledTemplateEnvironments": []
 }

@@ -9,9 +9,9 @@
   },
   "appTemplate": {
     "repo": "https://github.com/eai-support/eai-app-template.git",
-    "version": "v1.0.31",
-    "commit": "80be06483771d6fa65e0365b3da7d224084bc615",
-    "packageLockSha256": "6146e3fdcce13b3cdffdcd0cb25bebc2d2c30d3eae0535f28df098b81c48e216",
+    "version": "v1.0.38",
+    "commit": "45527171cc06bd13747bcbf65e1982a04647c17a",
+    "packageLockSha256": "033a427c5ffc332ec2ffed1f8f0271fdc0725e7dad7cad0fef61d6d63f46ade2",
     "enterpriseRegistry": "https://enterpriseaigroup.github.io/enterpriseai-packages/registry",
     "enterprisePackageFingerprint": "a9276c5b86547ad7e323750276d15acec31d048d6d2420d1f124b5827c63f6d9",
     "enterprisePackages": {

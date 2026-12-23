@@ -2,7 +2,7 @@
   "schemaVersion": "eai.managed-deploy-producer-pin.v1",
   "repository": "eai-support/eai-app-template",
   "candidate": {
-    "commit": "80be06483771d6fa65e0365b3da7d224084bc615",
+    "commit": "45527171cc06bd13747bcbf65e1982a04647c17a",
     "workflow": {
       "path": ".github/workflows/eai-app.yml",
       "sha256": "sha256:de2b049d7a17464a61c2a73fddec71a5bb7e7a4e09b7373fec9271cc7a689a22"
@@ -18,12 +18,12 @@
   },
   "releaseGate": {
     "status": "released",
-    "tag": "v1.0.31",
-    "commit": "80be06483771d6fa65e0365b3da7d224084bc615"
+    "tag": "v1.0.38",
+    "commit": "45527171cc06bd13747bcbf65e1982a04647c17a"
   },
   "githubProducerIdentity": {
     "profile": "github-environment-v1",
-    "templateCommitSha": "80be06483771d6fa65e0365b3da7d224084bc615",
+    "templateCommitSha": "45527171cc06bd13747bcbf65e1982a04647c17a",
     "workflowSha256": "sha256:de2b049d7a17464a61c2a73fddec71a5bb7e7a4e09b7373fec9271cc7a689a22"
   }
 }
