@@ -88,4 +88,4 @@ subscription, and organisation policy are confirmed by the provider.
 
 ## Current Release
 
-The current CLI release is **v3.20.25** (2026-12-21): Fix Windows app sign-in credential setup (Issues2025 3920).
+The current CLI release is **v3.20.26** (2026-12-23): Bundle app template v1.0.38.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Bundle template v1.0.38 (up from v1.0.31), so new apps support Microsoft
+  Entra sign-in and sign-out on a custom domain and only follow sign-in
+  redirects back to the app's own address. The deploy workflow and evidence
+  collector are unchanged from v1.0.31. TEST and PROD still select v1.0.31, so
+  no release is published from this change until all six regions select v1.0.38.
+
 - Bundle template v1.0.31 (up from v1.0.27), which adds company sign-in for
   apps: CLI-managed deploy evidence carries the app's
   `EAI_COMPANY_SIGN_IN_ENABLED` and `EAI_TENANT_MODE` settings, and an invalid
